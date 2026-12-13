@@ -1,0 +1,65 @@
+C MEMBER NAME  DELPT
+      SUBROUTINE DELPT(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C       MODIFIES MAP OUTPUT PARAMETERS FOR INLET CHANGES
+C
+      EXTERNAL GAMMA
+#include "/home/edscan/src/ELEIIHCO"
+      REAL*4 P,H,TT,SS,V,X,DUMMY
+      COMMON P,H,TT,SS,V,X,DUMMY(15)
+         DIMENSION SFE(100),SFH(100)
+      IF(.NOT.DESGN(IND)) GO TO 100
+      TT       = TID(IND)-459.69
+      P        = PID(IND)
+      CALL PT
+      HIN      = H
+         SSIN     = SS
+      DK(IND)  = GAMMA(PID(IND),HIN)
+         P        = PDD(IND)
+         SS       = SSIN
+         CALL PS
+         DHO      = HIN - H
+         TT       = TDD(IND)-459.69
+         CALL PT
+         DHC      = HIN - H
+         EFC      = DHC / DHO
+         SFE(IND) = EFC / EFD(IND)
+         GHPC     = FID(IND) * S * DHC / 2545.
+         SFH(IND) = GHPC / GHPD(IND)
+      TSR(IND) = FID(IND)*EFD(IND)*S/GHPD(IND)
+      DFPR(IND)= (DK(IND)-1.)/DK(IND)
+      DHD(IND) =(GHPD(IND)*BG)/(FID(IND)*EFD(IND)*S)
+      XK(IND)  = DK(IND)
+      RETURN
+  100 CONTINUE
+      P        = PI(IND)
+      TT       = TI(IND) - 459.69
+      CALL PT
+      HIN      = H
+      P        = PD(IND)
+      CALL PS
+      DHO      = HIN - H
+      DHC      = EF(IND) * DHO * SFE(IND) * SFH(IND)
+      IF (DHC .LT. 0.) DHC = 0.
+      H        = HIN - DHC
+      CALL PH
+      GHP(IND) = FI(IND) * S * DHC / 2545.
+      TD(IND)  = TT + 459.69
+      VD(IND)  = V
+      ZD(IND)  = VD(IND)*PD(IND)*SQF/(R(IND)*TD(IND))
+C     IF(PR(IND).EQ.0.)        PR(IND) = PRD(IND)
+C     IF(XK(IND).NE.DK(IND)) DFPR(IND) = (XK(IND) - 1.)/XK(IND)
+C     DTC(IND) = DFPR(IND)/DMAX1((PR(IND)**DFPR(IND) - 1.),.000001D0)
+C     DP       = (PI(IND - 1) - PID(IND - 1))/PID(IND - 1)
+C     DT       = (TI(IND)-TID(IND))/TID(IND)
+C     DD       = (PD(IND) - PDD(IND))/PDD(IND)
+C     GHPMAP   = GHP(IND)
+C     IF (DP .NE. 0.) GHP(IND) = GHPMAP*DTC(IND)*DP + GHP(IND)
+C     IF (DD .NE. 0.) GHP(IND) = -GHPMAP*DTC(IND)*DD + GHP(IND)
+C     IF (GHP(IND).LE.0.) GHP(IND)=0.
+C     IF (DT .EQ. 0.) GOTO 200
+C     GHP(IND) = GHPMAP*DT + GHP(IND)
+C     IF(GHP(IND).LE.0.) GHP(IND)=0.
+  200 RETURN
+      END

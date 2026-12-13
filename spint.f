@@ -1,0 +1,17 @@
+C MEMBER NAME  SPINT
+      FUNCTION SPINT(IND,X,TIC)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C       SPEED INTERGRATION CALCULATION
+C
+#include "ELEIIHCO"
+      LOC       = IND + 2490
+      IF(SPEED(IND)) GO TO 100
+      XT(2,LOC) = X
+      IF(TIME.EQ.0.) XT(1,LOC) = 0.
+      IF(TIME.EQ.0.) TIMR(1,LOC) = TIC
+      TIMR(2,LOC) = (XT(2,LOC) + XT(1,LOC))*T/2. + TIMR(1,LOC)
+  100 CONTINUE
+      SPINT    = TIMR(2,LOC)
+      RETURN
+      END

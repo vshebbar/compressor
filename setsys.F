@@ -1,0 +1,38 @@
+C MEMBER NAME  SETSYS
+      SUBROUTINE SETSYS(IND,J1,J2)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     MULTI-TRAIN SETTING OF DESIGN PARAMETERS
+C
+#include "ELEIIHCO"
+      INTEGER IPASS(10)
+      DATA    IPASS    /10*0/
+      IF(IPASS(IND).GT.0) RETURN
+      NSHAFT     = METHC(IND+16)
+      NDRIVN     = METHC(IND+22)
+      NDRIVR     = METHC(IND+25)
+      DO 100    J=J1,J2
+      DO 200    I=1,NDRIVN
+      KK         = (J-J1) * NDRIVN + I + METHC(IND+40)
+      NCOMP      = NCO(KK) - INCO(KK) + 1
+  200 CALL SETMUL(NCOMP,INCO(KK),INCO(I+METHC(IND+40)),J1,J)
+      DO 300    I=1,NDRIVR
+      KK         = (J-J1) * NDRIVR + I + METHC(IND+43)
+      NTURB      = NTB(KK) - INTB(KK) + 1
+  300 CALL SETMUL(NTURB,INTB(KK),INTB(I+METHC(IND+43)),J1,J)
+      DO 400    I=1,NSHAFT
+      KK         = (J-J1) * NSHAFT + I + METHC(IND+34)
+  400 SHINER(KK) = SHINER(I)
+      DO 500    I= 1,NDRIVN
+      KK         = (J-J1) * NDRIVN + I + METHC(IND+40)
+      PP(KK)     = PP(I)
+  500 FGES(KK)   = FGES(I)
+      NC1        = METHC(IND+10)
+      NC2        = METHC(IND+13)
+      NSTRT1     = METHC(IND+28)
+      NSTRT2     = METHC(IND+31)
+      CALL SETCON(NC1,NC2,NSTRT1,NSTRT2,J1,J)
+  100 CONTINUE
+      IPASS(IND) = 1
+      RETURN
+      END

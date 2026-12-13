@@ -1,0 +1,33 @@
+C MEMBER NAME  SYNMOT
+      SUBROUTINE SYNMOT(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     SYNCHRONOUS MOTOR
+C
+C  INPUT---
+C     IND - COMPONENT NUMBER
+#include "/home/edscan/src/ELEIIHCO"
+      REAL*8 LOSS
+C ADJUST HORSEPOWER FOR BRG & WINDAGE LOSSES
+      LOSS     = BRGL(IND)*(RPM(IND)/RPMD(IND))**2+
+     .           WIND(IND)*(RPM(IND)/RPMD(IND))**3
+      IF(GHPD(IND).EQ.0.) GOTO 30
+      IF(XSTG(IND).EQ.0.) GOTO 30
+      if (time .ne. 0.) goto 40 ! dynams will calculate GHP
+      GHP(IND) = 0.
+C IF MOTOR IS NOT TRIPPED, CALCULATE POWER REQUIRED FROM IT
+      PWRREQ   = 0.
+      DO 10 I = 1,NPART
+      IF(ISHAFT(I).NE.ISHAFT(IND))  GOTO 10
+      PWRREQ   = PWRREQ + GHP(I)
+   10 CONTINUE
+      GHP(IND) = -PWRREQ
+      DO 20 I = 1,NPART
+      IF(ISHAFT(I).EQ.ISHAFT(IND)) RPM(I) = RPMD(IND)
+   20 CONTINUE
+      GOTO 40
+   30 GHP(IND) = -GHPD(IND) - LOSS
+   40 TOR(IND) = BH * GHP(IND) / (2. * PY * RPM(IND))
+      PR(IND) = LOSS + GHP(IND)
+      RETURN
+      END

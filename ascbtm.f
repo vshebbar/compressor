@@ -1,0 +1,5 @@
+      FUNCTION ASCBTM(DUMMY)
+      REAL TARRAY(2), DUMMY
+      ASCBTM = ETIME(TARRAY)
+      RETURN
+      END

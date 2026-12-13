@@ -1,0 +1,40 @@
+C MEMBER NAME  MOLWT
+      SUBROUTINE MOLWT(IND,VX,FX)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     VOLUME MOLECULAR WEIGHT CHANGE
+C
+C      09/13/84 (CJC) CONVERT TO NON-ITERATIVE CALCULATION PROCEDURE
+C      04/21/86 (CJC) ALWAYS CALCULATE AND PREVENT DIVISION BY ZERO
+C
+#include "ELEIIHCO"
+      DIMENSION ROUT(100)
+      DATA ROUT/100*0./
+      WGI(IND)   = WG(IND)
+      IF(WG(IND).NE.WGD(IND)) R(IND)=1545./WG(IND)
+      IF(.NOT.WGCHG(IND)) RETURN
+      FR         = FX*R(IND)
+      SFR        = FMUL(IND,R)
+      IF(TIME.EQ.0.) GO TO 100
+      IF(VOL(IND).EQ.0.) GO TO 100
+C     OMASS      = VOL(IND)/VX
+      OMASS      = TRIN(IND, (FX+FSUM(IND,1))/S, 0D0)
+      DHR        = (FR + SFR) / S
+      DR         = TRIN(IND+200,DHR,0D0)
+      ROUT(IND)  = DR / OMASS
+      OMASS      = TRIN(IND, (FX+FSUM(IND,1)-FD(IND))/S, 0D0)
+      DHR        = (FR + SFR - FD(IND) * ROUT(IND)) / S
+      DR         = TRIN(IND+200,DHR,0D0)
+      R(IND)     = DR/OMASS
+      GO TO 200
+  100 IF(FD(IND).EQ.0.) GOTO 110
+      IF(FR+SFR.NE.0.) R(IND) = (FR + SFR) / FD(IND)
+  110 IF(VOL(IND).EQ.0.) GO TO 200
+      IF(ROUT(IND).EQ.0.) ROUT(IND) = R(IND)
+      OMASS      = VOL(IND)*R(IND)/(VX*ROUT(IND))
+      ROUT(IND)  = R(IND)
+      DUMMY      = TRIN(IND, 0D0, OMASS)
+      DR         = TRIN(IND+200,0D0,OMASS*ROUT(IND))
+  200 IF(R(IND).NE.RD(IND)) WG(IND)=1545./R(IND)
+      RETURN
+      END

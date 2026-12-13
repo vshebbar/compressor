@@ -1,0 +1,12 @@
+C MEMBER NAME  HGBYP
+      FUNCTION HGBYP(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     HOT GAS BYPASS FUNCTION
+C
+#include "ELEIIHCO"
+      HGBV       = 0.
+      IF(CLIM(IND).LE.0.) HGBV=-CLIM(IND)
+      HGBYP      = VALVE(IND,HGBV)
+      RETURN
+      END

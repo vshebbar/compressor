@@ -1,0 +1,18 @@
+C MEMBER NAME  FMUL
+      FUNCTION FMUL(IND,XIN)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     MIXING FUNCTION MULTIPLIER
+C
+#include "ELEIIHCO"
+      DIMENSION XIN(100)
+      INTEGER I
+      SUMQ       = 0.
+      DO 10    I = 1,20
+      IF(NX(I,IND).LE.0) GO TO 20
+      SUMQ       = SUMQ + FIT(I,IND)*XIN(NX(I,IND))
+   20 CONTINUE
+   10 CONTINUE
+      FMUL       = SUMQ
+      RETURN
+      END

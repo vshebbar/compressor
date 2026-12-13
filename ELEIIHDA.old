@@ -1,0 +1,78 @@
+CC      DATA NPART  / 0 /
+CC      DATA NCONT  / 0 /
+      DATA S, SQF, BH, B, PY, GC, BT, BG, NIT,
+     . NVALV
+     . /60., 144., 33000., 550., 3.1415927, 32.2, 778., 2545., 10*0,
+     . 0/
+      DATA SPCON, NCO
+     . /50155.28, 10*0/
+      DATA TOL, SHINER, PP, DQIN, NTB, INTB, IOL
+     . /.05, 10*0., 10*0., 0., 10*0, 10*0, 0/
+      DATA JCON, T, NX, NBYP, IMAX, NSYS
+     . /10*0, .1, 2000*0, 0, 15, 0/
+      DATA CURDAT, CURTIM, ICONFG, IPAGE, LNCNT
+     . /'02/15/79', '13:03:00', 100*0, 0, 100/
+      DATA ICONT, LCONT
+     . /100*0, 100*0/
+      DATA FRONT, SPEED, CONTRL, CALCZ, DESGN
+     . /.FALSE., 10*.FALSE., 20*.FALSE., 100*.FALSE., 100*.TRUE./
+      DATA CHECK, RAMPS, HPITR, TIME, EITR, EXTRAC, BACK, TRACER, WGCHG
+     . /.FALSE., .FALSE., 10*.FALSE., 0., 100*.FALSE., 100*.FALSE.,
+     . .FALSE., 110*.FALSE., 110*.FALSE./
+      DATA ISTART /20*.FALSE./
+      DATA WGD, RD, DK, PC, CT
+     . /100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA PID, TID, VID, ZID, FID, QID
+     . /100*0., 100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA PRD, TRD, VRD,BRGL,WIND
+     . /100*0., 100*0., 100*0., 100*0.,100*0./
+      DATA PDD, TDD, VDD, ZDD, FDD, QDD
+     . /100*0., 100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA HDD, EFD, RPMD, GHPD, XSTG, SFP, SFT
+     . /100*0., 100*0., 100*0., 100*0., 100*1., 100*0., 100*0./
+      DATA MAP, METHC, QSGD, QSTD, TAUV, SMR
+     . /100*0, 100*0, 100*0., 100*0., 100*1., 100*0./
+      DATA TAUV2, TOPEN, TCLOSE
+     . /100*-1., 100*0., 100*0./
+      DATA TSR, DHD, DTC, DFPR, DOTN
+     . /100*0., 100*0., 100*0., 100*0., 10*0./
+      DATA PFLO, DLPD, VOL, DL, DPDC, U, A, TCI
+     . /100*1., 100*0., 100*0., 100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA CPG, CPC, FC, CV
+     . /100*0., 100*0., 100*0., 100*1./
+      DATA WG, R, XK
+     . /100*0., 100*0., 100*0./
+      DATA PI, TI, VI, ZI, FI, QI, FIT
+     . /100*0., 100*0., 100*0., 100*0., 100*0., 100*0., 2000*0./
+      DATA FI2, FGES, FOLI, FOLD
+     . /20*0., 10*0., 100*0., 100*0./
+      DATA PR, TR, VR
+     . /100*0., 100*0., 100*0./
+      DATA PD, TD, VD, ZD, FD, QD, FDT
+     . /100*0., 100*0., 100*0., 100*0., 100*0., 100*0., 2000*0./
+      DATA HD, EF, RPM, GHP, QOL, TOR, QSSG, QSST
+     . /100*0., 100*0., 100*0., 100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA SMG, XNDOT, SVA,HDSG,EFSG
+     . /100*0., 0., 100*0., 100*0., 100*0./
+      DATA SR, DH, FEX, PEX, VPFLO, PST, VCUTI
+     . /100*0., 100*0., 100*0., 100*0., 1000*0., 100*0., 1000*0./
+      DATA VCUTO, POPEN, SETP
+     . /1000*0., 100*0., 100*0./
+      DATA DELP, TAUF
+     . /100*0., 100*1./
+      DATA XT, TIMR, PROP, REST, DERT
+     . /5400*0., 5400*0., 100*0., 100*0., 100*0./
+      DATA RANGL, RANGH, UKP, CKP, CKPP
+     . /100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA PIDO, CLIM, SENS, XP, TINT
+     . /100*0., 100*0., 100*0., 200*0., 200*0./
+      DATA SDIDV, SDEDV, PDIDV, PDEDV, SBIAS, PBIAS
+     . /100*0., 100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA DIFFD, QDES, PAREAC, DIFF
+     . /100*0., 100*0., 100*0., 100*0./
+      DATA RATIO, PIDI, ERR, CKPRNT, CPPRNT
+     . /100*0., 100*0., 100*0., 100*0., 100*0./
+      DATA UPPRNT, BIAS
+     . /100*0., 100*0./
+      DATA FSUM
+     . /200*0./

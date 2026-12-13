@@ -1,0 +1,57 @@
+C MEMBER NAME  DIVOLV
+      SUBROUTINE DIVOLV(IND,INDC)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     DISCHARGE VOLUME WITH THROTTLING VALVE
+C
+#include "ELEIIHCO"
+      LOGICAL DUMMY,SSERCH,SERCH,FCFL
+      REAL*8 VMIC(100)
+      DATA VMIC     /100*0./
+      IF(.NOT.DESGN(IND)) GO TO 100
+      CALL SETIN(IND)
+      CALL PVALV(IND,INDC,FOLD(IND),TI(IND),PI(IND))
+      CALL DVALV(IND,INDC,FOLD(IND),TI(IND),PI(IND))
+      DESGN(IND) = .FALSE.
+  100 CALL BLOCIN(IND)
+      IF(VOL(IND).LE. 1.) VOL(IND)=1.0
+      foli(ind)  = fd(ind-1)
+      fi(ind)    = foli(ind) + fsum(ind,1)
+      FCFL       = .FALSE.
+      IF(TIME.EQ.0.) PST(IND)=PI(IND)
+      IF(TIME.EQ.0)   TD(IND)=TI(IND)
+      PTURB      = .005*PI(IND)
+      DUMMY      = SSERCH(82,15,3,IMAX,PTURB)
+      IF(TIME.EQ.0.) FOLD(IND)=DMAX1(FI(IND)-FSUM(IND,2),0D0)
+      IF(PAREAC(INDC) .EQ. 0) FOLD(IND)=.0
+      IF (TIME .NE. 0) GOTO 120
+      IF (FOLD(IND) .GT. .0) GOTO 110
+      IF (PI(IND) .LE. PD(IND)) GOTO 120
+  110 CALL PVALV(IND,INDC,FOLD(IND),TI(IND),PST(IND))
+      PST(IND)=PP(NSYS)/PR(IND)
+  120 PD(IND)    = PP(NSYS)
+      FD(IND)    = FOLD(IND) + FSUM(IND,2)
+      IF(FOLD(IND).EQ..0.AND.TIME.EQ.0.)  FI(IND)=FSUM(IND,2)
+      VX         = VI(IND)*TD(IND)/TI(IND)
+      CALL MOLWT(IND,VX,FI(IND))
+      CALL VHTXFR(IND,VX,FI(IND))
+  200 PR(IND)    = PD(IND)/PST(IND)
+      IF(PR(IND).GE.1.) PR(IND)=1.
+      IF(PR(IND).LE.0.000001) PR(IND)=.000001
+      IF(TIME.GT.0.) CALL DVALV(IND,INDC,FOLD(IND),TD(IND),PST(IND))
+      FD(IND)    = FOLD(IND) + FSUM(IND,2)
+      IF(TIME.EQ.0.) VMIC(IND)=PI(IND)*SQF*VOL(IND)/ZI(IND)/R(IND)/
+     .                         TI(IND)
+      FERR       = (FI(IND)-FD(IND))/S
+      IF(TIME.EQ.0.) FERR = 0.
+      VMCAL      = TRINT(IND,FERR,VMIC(IND))
+      IF(TIME.EQ.0.) GO TO 300
+      PEXC       = VMCAL*ZI(IND)*R(IND)*TD(IND)/VOL(IND)/SQF
+      LEH        = ((PST(IND)-PEXC)/(.2*TOL))
+      FCFL       = SERCH(82,LEH,PST(IND),PEXC)
+      IF(.NOT.FCFL) GO TO 200
+  300 IF(CALCZ(IND)) ZD(IND)=ZCALC(PD(IND)/PC(IND),TD(IND)/CT(IND))
+      VD(IND)    = ZD(IND)*R(IND)*TD(IND)/PD(IND)/SQF
+      QD(IND)    = VD(IND)*FOLD(IND)
+      RETURN
+      END

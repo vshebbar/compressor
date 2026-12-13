@@ -1,0 +1,12 @@
+C MEMBER NAME  DENS
+      FUNCTION DENS(TIC,PIC,PAIR)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     DENSITY OF SAE 10 LUBE OIL IN LB PER CU IN
+C
+      PIG        = PIC + 14.7
+      TCALC      = TIC - 460.
+      ROW        = .03162*(1.+(PIG-14.7)/225000.+(TCALC-60.)*.0005)
+      DENS       =(1.-PAIR)*ROW+PAIR*PIG*144./54.21/TIC/1728.
+      RETURN
+      END

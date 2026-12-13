@@ -1,0 +1,48 @@
+C MEMBER NAME  PIDC
+      FUNCTION PIDC(IND,SENV,SET,VIC)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C      PID CONTROL WITH ANTI-RESET WINDUP
+C
+#include "ELEIIHCO"
+      REAL*8 YOUT(100)        ,CSC(100)
+      DATA YOUT     /100*0./,CSC     /100*0./
+      SENS(IND)    = RANGE(IND,RANGH(IND),RANGL(IND),SENV)
+      SP           = RANGE(IND,RANGH(IND),RANGL(IND),SET)
+      ERR(IND)     = SENS(IND) - SP
+      ERRP         = -ERR(IND)
+      LOC1         = 2500 + IND
+      LOC2         = 2600 + IND
+      IF(TIME.NE.0.) GO TO 100
+      CSC(IND)     = VIC
+      TIMR(1,LOC2) = 0.
+        XT(1,LOC2) = 0.
+  100 IF(DERT(IND).GT.0.) XERI = RLDLG(LOC1,ERRP,DERT(IND),.1*DERT(IND))
+      IF(DERT(IND).EQ.0.) XERI = ERRP
+      IF(TIME.EQ.0.) YOUT(IND) = VIC
+      XT(2,LOC2)   = XERI * 100. / PROP(IND)
+      IF(CLIM(IND).LT.0.) GO TO 300
+      TIMR(2,LOC2) = (XT(2,LOC2) + XT(1,LOC2)) * T / 2. + TIMR(1,LOC2)
+      YOUT(IND)    = CSC(IND) + TIMR(2,LOC2) / REST(IND)
+      IF(YOUT(IND).LT.0.) YOUT(IND) = 0.
+      IF(YOUT(IND).GT.CLIM(IND)) YOUT(IND) = CLIM(IND)
+      TIMR(2,LOC2) = REST(IND) * (YOUT(IND) - CSC(IND))
+      PIDO(IND)    = XT(2,LOC2) + YOUT(IND)
+      IF(PIDO(IND).LE.0.) GO TO 200
+      IF(PIDO(IND).LT.CLIM(IND)) GO TO 500
+      PIDO(IND)    = CLIM(IND)
+      GOTO 500
+  200 PIDO(IND)    = 0.
+      GOTO 500
+  300 PIDO(IND)    = -CLIM(IND)
+      YOUT(IND)    = PIDO(IND) - XERI * 100. / PROP(IND)
+      IF(YOUT(IND).LT.0.) YOUT(IND) = 0.
+      IF(YOUT(IND).GT.1.) YOUT(IND) = 1.
+      TIMR(2,LOC2) = REST(IND) * (YOUT(IND) - CSC(IND))
+  500 PIDC         = PIDO(IND)
+      PIDI(IND)    = SP
+      CKPRNT(IND)  = YOUT(IND)
+      CPPRNT(IND)  = XERI
+      UPPRNT(IND)  = XT(2,LOC2)
+      RETURN
+      END

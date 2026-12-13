@@ -1,0 +1,6 @@
+C MEMBER NAME  XHTVAR
+      SUBROUTINE XHTVAR
+      RETURN
+      END
+URN
+      END

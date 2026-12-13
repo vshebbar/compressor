@@ -1,0 +1,16 @@
+C MEMBER NAME  CHKLOG
+      SUBROUTINE CHKLOG(CLK)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     CHECK LOGICAL VARIABLES
+C
+#include "ELEIIHCO"
+      LOGICAL CLK(300)
+      DO 10    I = 1,110
+      CLK(I)     = TRACER(I)
+      CLK(110+I) = WGCHG(I)
+   10 CONTINUE
+      CLK(221) = RAMPS
+      CLK(222) = BACK
+      RETURN
+      END

@@ -1,0 +1,7 @@
+C MEMBER NAME  REDAT
+      SUBROUTINE REDAT(DAT)
+      IMPLICIT REAL*8 (A-H,O-Z)
+      REAL*8 DAT(1020)
+      READ(5,*) DAT
+      RETURN
+      END

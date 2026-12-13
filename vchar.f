@@ -1,0 +1,42 @@
+# 1 "vchar.F"
+C MEMBER NAME  VCHAR
+      FUNCTION VCHAR(IND,IVTYPE,OPEN)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     VALVE CHARACTERISTIC CURVES - FROM FISHER CATALOGUE
+C
+C           IVTYPE = 1 IS LINEAR
+C           IVTYPE = 2 IS QUICK OPENING
+C           IVTYPE = 3 IS MODIFIED PARABOLIC
+C           IVTYPE = 4 IS EQUAL PERCENTAGE
+C           IVTYPE = 5 IS Ball Valve
+C           IVTYPE = 6 IS Butterfly Valve
+C
+      REAL*8 VDAT1(23)
+      REAL*8 VDAT2(23)
+      REAL*8 VDAT3(23)
+      REAL*8 VDAT4(21)
+      real*8 vdat5(23)
+      real*8 vdat6(23)
+      DATA VDAT1    /11.,0.,.1,.2,.3,.4,.5,.6,.7,.8,.9,1.,
+     *  .005,.154,.255,.352,.449,.547,.645,.744,.855,.936,1./
+      DATA VDAT2    /11.,0.,.1,.2,.3,.4,.5,.6,.7,.8,.9,1.,
+     *  .005,.128,.233,.373,.559,.760,.884,.931,.962,.982,1./
+      DATA VDAT3    /11.,0.,.1,.2,.3,.4,.5,.6,.7,.8,.9,1.,
+     *  .005,.022,.062,.132,.233,.360,.500,.640,.780,.900,1./
+      DATA VDAT4    /10.,0.,.11,.22,.33,.44,.56,.67,.78,.89,1.,
+     *  .005,.023,.056,.137,.259,.487,.753,.930,.960,1./
+      DATA VDAT5    /11.,0.,.1,.2,.3,.4,.5,.6,.7,.8,.9,1.,
+     *  .000,.069,.131,.197,.263,.325,.406,.493,.627,.815,1./
+      DATA VDAT6    /11.,0.,.1,.2,.3,.4,.5,.6,.7,.8,.9,1.,
+     *  .000,.033,.072,.113,.155,.209,.296,.448,.740,.887,1./
+      LOC        = 1400 + IND
+      IF(IVTYPE.EQ.0) VCHAR = OPEN
+      IF(IVTYPE.EQ.1) VCHAR = UNIVC(LOC,VDAT1,OPEN)
+      IF(IVTYPE.EQ.2) VCHAR = UNIVC(LOC,VDAT2,OPEN)
+      IF(IVTYPE.EQ.3) VCHAR = UNIVC(LOC,VDAT3,OPEN)
+      IF(IVTYPE.EQ.4) VCHAR = UNIVC(LOC,VDAT4,OPEN)
+      IF(IVTYPE.EQ.5) VCHAR = UNIVC(LOC,VDAT5,OPEN)
+      IF(IVTYPE.EQ.6) VCHAR = UNIVC(LOC,VDAT6,OPEN)
+      RETURN
+      END

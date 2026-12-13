@@ -1,0 +1,2917 @@
+#!/u/bin/perl
+    eval 'exec perl -S $0 ${1+"$@"}'
+		if $running_under_a_shell; # in case shebang on line 1 fails
+
+my @revision = ('1.3.3', '2014-01-27');
+
+use strict;
+use IO::Handle;
+
+my ($MAXSPEEDS, $MAXPTS, $SPDLINESIZE); # constants
+$MAXSPEEDS = 10;
+$MAXPTS = 15;
+$SPDLINESIZE = 3 * $MAXPTS + 2;
+my ($progid) = "EDSCAN speed-torque curve calculation        Rev. @revision";
+
+my (
+	@input_ctl, @bf, $id, $comment, $config, @ivol, @dvol, $p0, $t0f, $pcvd,
+	@ascv, @asc1, @thopen, @thcv, $mw, $K, $Z, $atime, $rpmd, @brgl, @qid,
+	@hdd, @efwkd, $detailed, @qisg, @hdsg, @efwksg, @qist, @hdst, @efwkst,
+	@nspdline, @mspeed, @npts, @qi, @hd, @efwk, $valves, $rpmf, $rpmm, $rpmh, $pc,
+	$ct, $dvol, @p0d, $mflp, $mflt, @qsl, @pdd, @tddf, $tcwf, @flgid, $rtime, $extend, $runtime,
+); # input values
+my ( @scool, @dcool ); # cooler location flags for iso-cool model
+my (
+	$t0, @wkd, @efd, @wksg, @efsg, @wkst, @efst, @downstream, @wk, @ef,
+	$sections, $save, $save_prompt, $rpmc, @t0d, @tdd, @sfp, @sft, $tcw,
+	$dont_save,
+); # input-related values
+my (
+	$debug, $idx, $dir, $f, $n, $now, $prev_id, $pi, $pd, $r, $run,
+	$section, $selective_mode, @thc1, $ti, $title, $v, $line, $td,
+	@plotreq, @plotcode, @tmd, @psd, @map, @fsd, $user, $methsize
+); # miscellaneous values
+my ($sec, $min, $hour, $day, $mon, $year); # run date and time for identification
+my (
+	$maxtorque, $torque, @speed,
+	%save,
+	@code, @pdischarge, @psuction, @surge_margin,
+	@time, @mtorque,
+	@ctorque, @pctspd, @pcttrq,
+); # simulation result values
+my ($comp_offset, $control_offset, $valve_offset, $system_offset) = (0, 0, 0, 0); # offsets for special modeling needs
+my ($server, $start_time, $end_time, $user_name, $cpu_used);
+
+sub solve {
+	my (@eq, @tmp, $i, $j, $rows, $cols, $row, @sol, $wrk, $ratio);
+
+	$rows = shift @_;
+	$cols = $rows + 1;
+	die unless @_ == $rows * $cols;
+
+	if ($rows == 1) {
+		return $_[1] / $_[0];
+	}
+	for ($j = 0; $j < $rows; ++$j) {
+		for ($i = 0; $i < $cols; ++$i) {
+			$eq[$j][$i] = $_[$i+$cols*$j];
+		}
+		if ($j == 0 || abs($eq[$j][0]) > abs($eq[$row][0])) {
+			$row = $j;
+		}
+	}
+
+	@tmp = @{$eq[$row]};
+	@{$eq[$row]} = @{$eq[0]};
+	@{$eq[0]} = @tmp;
+
+	@tmp = ();
+	for ($j = 1; $j < $rows; ++$j) {
+		$ratio = $eq[$j][0] / $eq[0][0];
+		for ($i = 1; $i < $cols; ++$i) {
+			$eq[$j][$i] -= $eq[0][$i] * $ratio;
+		}
+		shift @{$eq[$j]};
+		push @tmp, @{$eq[$j]};
+	}
+	@sol = ($eq[0][$rows], &solve($rows - 1, @tmp));
+	for ($i = 1; $i < $rows; ++$i) {
+		$sol[0] -= $eq[0][$i] * $sol[$i];
+	}
+	$sol[0] /= $eq[0][0];
+	return @sol;
+}
+
+# Label, [range], per-loop, variable,
+# if range is undef, then no limits are applied
+# if low or high limits is undef, then it does not apply
+# examples:
+#	comment has no limits, hence undef
+#	configuration must be between 1 and 3, hence [1, 3]
+#   suction volume must be at leas 0 but has no upper limit, hence [0, undef]
+@input_ctl = ( undef,
+	[ "ID", undef, 0, "id" ], # 1
+	[ "Comment", undef, 0, "comment" ], # 2
+	[ "Configuration:\n   1 - straight compressor\n   2 - iso-cooled compressor\n   3 - sideload compressor: ", [1, 3], 0, "config" ], # 3
+	[ "suction volume (cu.ft) if known", [0, undef], 1, "ivol" ], # 4
+	[ "discharge volume (cu.ft) if known", [0, undef], 1, "dvol" ], # 5
+	[ "initial loop pressure (psia)", [0, 1000], 0, "p0" ], # 6
+	[ "initial loop temperature (deg F)", [-460, 2000], 0, "t0f" ], # 7
+	[ "discharge check valve downstream pressure (psia)", [0, 2000], 0, "pcvd" ], # 8
+	[ "A/S valve Cv if known", undef, 1, "ascv" ], # 9
+	[ "A/S valve C1 if known", undef, 1, "asc1" ], # 10
+	[ "throttle valve stroke fraction", [0, 1], 1, "thopen" ], # 11
+	[ "throttle valve Cv (if known)", undef, 1, "thcv" ], # 12
+	[ "mol wt.", [2, 128], 0, "mw" ], # 13
+	[ "K", [1, 2], 0, "K" ], # 14
+	[ "Z", [0, 2], 0, "Z" ], # 15
+	[ "critical pressure (psia)", [0, 5000], 0, "pc"], # 16
+	[ "critical temperature (R)", [0, 5000], 0, "ct"], # 17
+	[ "acceleration time (sec)", [0, 300], 0, "atime" ], #18
+	[ "compressor design speed (RPM)", [0, 90000], 0, "rpmd" ], # 19
+	[ "bearing loss \@ design speed (HP)", [0, 500], 1, "brgl" ], #20
+	[ "Motor full load power (HP)", undef, 0, "mflp"], # 21
+	[ "design inlet volume flow (CFM)", [0, undef], 1, "qid" ], # 22
+	[ "design head (ft-lb/lbm)", [0, undef], 1, "hdd" ], # 23
+	[ "design efficiency (or work (ft-lb/lbm))", [0, undef], 1, "efwkd" ], # 24
+	# the following input values are for simplified compressor map
+
+	[ "stonewall inlet volume flow (CFM)", [0, undef], 1, "qist" ], # 25
+	[ "stonewall head (ft-lb/lbm)", [0, undef], 1, "hdst" ], # 26
+	[ "stonewall efficiency (or work (ft-lb/lbm))", [0, undef], 1, "efwkst" ], # 27
+	[ "surge inlet volume flow (CFM)", [0, undef], 1, "qisg" ], # 28
+	[ "surge head (ft-lb/lbm)", [0, undef], 1, "hdsg" ], # 29
+	[ "surge efficiency (or work (ft-lb/lbm))", [0, undef], 1, "efwksg" ], # 30
+	# additional inputs
+	[ "Sidestream volume flow (cfm)", undef, 1, "qsl"], # 31
+	[ "design discharge pressure (psia)", [0, 1000], 1, "pdd"], # 32
+	[ "design discharge temperature (F)", [0, 1000], 1, "tddf"], # 33
+	# for expansion
+	[ "dummy" ], # 34
+	[ "dummy" ], # 35
+	[ "dummy" ], # 36
+	[ "dummy" ], # 37
+	# the following prompt is for detailed compressor map input (others are added by set_map_labels)
+	[ "number of speed lines (max. $MAXSPEEDS)", [1, $MAXSPEEDS], 1, "nspdline" ], # 38
+);
+
+sub set_map_labels {
+	my ($i, $j, $base);
+
+	return if $input_ctl[39];
+	for ($i = 1; $i <= $MAXSPEEDS; ++$i) {
+		$base = 39 + 47 * ($i - 1);
+
+		$input_ctl[$base][0] = "speed $i";
+		$input_ctl[$base][1] = [0, 90000];
+		$input_ctl[$base][2] = 1;
+		$input_ctl[$base][3] = "mspeed[\$section][$i-1]";
+		$input_ctl[$base+1][0] = "number of points on speed line $i (maximum $MAXPTS)";
+		$input_ctl[$base+1][1] = [2, $MAXPTS];
+		$input_ctl[$base+1][2] = 1;
+		$input_ctl[$base+1][3] = "npts[\$section][$i-1]";
+		for ($j = 0; $j < $MAXPTS; ++$j) {
+			$input_ctl[$base+2+3*$j][0] = "point $j flow";
+			$input_ctl[$base+2+3*$j][1] = [0, undef];
+			$input_ctl[$base+2+3*$j][2] = 1;
+			$input_ctl[$base+2+3*$j][3] = "qi[\$section][$i-1][$j]";
+			$input_ctl[$base+3+3*$j][0] = "point $j head";
+			$input_ctl[$base+3+3*$j][1] = [0, undef];
+			$input_ctl[$base+3+3*$j][2] = 1;
+			$input_ctl[$base+3+3*$j][3] = "hd[\$section][$i-1][$j]";
+			$input_ctl[$base+4+3*$j][0] = "point $j efficiency or work";
+			$input_ctl[$base+4+3*$j][1] = [0, undef];
+			$input_ctl[$base+4+3*$j][2] = 1;
+			$input_ctl[$base+4+3*$j][3] = "efwk[\$section][$i-1][$j]";
+		}
+	}
+}
+
+sub promt1 {
+	# issue a prompt message then read one line from STDIN; switch STDIN to
+	# terminal if it's a file and EOF occurs; die if EOF occurs on terminal.
+	# echo input line if not terminal input.
+	my ($message, $item, $default) = @_;
+	my ($line);
+
+	$message .= ": " if index($message, "\n") < 0 && $message !~ /\? $/;
+	print $message;
+	STDOUT->autoflush(1);
+	$line = <STDIN>;
+	if (length($line) == 0) {
+		die "EOF: stopped" if -t STDIN;
+		open STDIN, "</dev/tty" or die "Error opening terminal: stopped";
+		STDOUT->autoflush(1);
+		$line = <STDIN>;
+		die "EOF: stopped" if length($line) == 0;
+	}
+	print STDOUT $line unless -t STDIN;
+	$line =~ s/ `` .*//;
+	if ($line =~ m{^[-0-9.*/+\(\) ]*$} && $line !~ /^[0-9.]*$/) {
+		my $warn = $SIG{'WARN'} || 'DEFAULT';
+		no strict;
+		$SIG{'WARN'} = 'IGNORE';
+		my $test = eval($line);
+		$SIG{'WARN'} = $warn;
+		if ($test && $line !~ /$test/) {
+			$line = "$test\n";
+			print STDOUT $line;
+		}
+	}
+	chomp $line;
+	$line =~ s/ *``.*$//; # strip comments off input lines
+	if ((my $n = index($item, "\n")) > 0) {
+		$item = substr($item, 0., $n-1);
+	}
+	print $save ($item ? "$line `` $item\n" : "$line\n") if $save && ! $dont_save;
+	$line = $default if $line eq '';
+	return $line;
+}
+
+sub yesno {
+	# ask a yes/no question: return true for yes, false for no
+	my ($message) = @_;
+	my ($answer);
+
+	for (;;) {
+		if (($answer = &promt1($message, $message)) =~ /^ *y/i || $answer =~ /^ *ok/i) {
+			return 1;
+		} elsif ($answer =~ /^ *n/i) {
+			return 0;
+		}
+	}
+}
+
+sub prompt {
+	my ($item, $section) = @_;
+	my ($label, $suffix, $value, $cmd);
+
+	return undef if ($section && !$input_ctl[$item][2]); # only prompt for global items on first section 
+	return undef if (($item == 9 || $item == 10) && $section >= $valves); # don't prompt for 2nd recycle valve if single recycle loop
+	return undef if (($item == 11 || $item == 12) && $section >= $valves); # don't prompt for 2nd throttle valve if single recycle loop
+	if ($input_ctl[$item][2]) {
+		$value = $section + 1;
+		$suffix = substr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", $section, 1);
+	} else {
+		$suffix = "";
+	}
+	if ($suffix && $sections > 1) {
+		$label = "$item$suffix Enter section $value $input_ctl[$item][0]";
+	} else {
+		$label = "$item Enter $input_ctl[$item][0]";
+	}
+
+	for (;;) {
+		$value = &promt1($label, $item . $suffix . ' ' . $input_ctl[$item][0]);
+		if (defined($input_ctl[$item][1])) {
+			if ((defined($input_ctl[$item][1][0]) && $value < $input_ctl[$item][1][0]) ||
+					(defined($input_ctl[$item][1][1]) && $value > $input_ctl[$item][1][1])) {
+				print "Value $value is out of range for $input_ctl[$item][0].\n";
+				if (! defined($input_ctl[$item][1][0])) {
+					print "Enter a value no greater than $input_ctl[$item][1][1]\n";
+				} elsif (! defined($input_ctl[$item][1][1])) {
+					print "Enter a value no less than $input_ctl[$item][1][0]\n";
+				} else {
+					print "Enter a value between $input_ctl[$item][1][0] and $input_ctl[$item][1][1]\n";
+				}
+				next;
+			}
+		}
+		if ($suffix) {
+			if ($value eq '' || $value eq '/') {
+				$value = $bf[$item][$section];
+			} else {
+				$bf[$item][$section] = $value;
+			}
+		} else {
+			if ($value eq '' || $value eq '/') {
+				$value = $bf[$item];
+			} else {
+				$bf[$item] = $value;
+			}
+		}
+		if ($item == 3) {
+			my $ival = int($value + 0.01);
+			if ($ival == 1) {
+				$sections = 1;
+				$valves = 1;
+			} elsif ($ival == 2) {
+				$sections = ($value > $ival + 0.01) ? int(10 * ($value - $ival) + 0.01) : 
+					&promt1("Enter number of isocoolers", "3.1 number of isocoolers");
+				next if $sections == 0;
+				if (++$sections == 2) {
+					$valves = 2 if not $valves || $valves > 2;
+				} else {
+					$valves = $sections;
+				}
+				print "Limit of 9 isocoolers exceeded.\n" if $sections > 10;
+			} else {
+				$sections = ($value > $ival + 0.01) ? int(10 * ($value - $ival) + 0.01) : 
+					&promt1("Enter number of sideloads", "3.1 number of sideloads");
+				next if $sections == 0;
+				$valves = ++$sections;
+				print "Limit of 9 sidestreams exceeded.\n" if $sections > 10;
+			}
+			next if $sections > 10;
+			$input_ctl[5][2] = $ival != 3; # discharge volume is not a per-section value on sideload machines
+			$value = $ival;
+		} elsif ($item == 4) {
+			if ($value) {
+				$flgid[$section] = 0.
+			} else {
+				$flgid[$section] = &promt1("Enter suction flange I.D. (in.) (if 0, suction drum size will be estimated later)", "4.1$suffix suction flange I.D.");
+				if ($flgid[$section]) {
+					$bf[4][$section] = $value = $ivol[$section] = sprintf("%0.1f", 3.1415926 / (4. * 1728.) * 20. * $flgid[$section] * $flgid[$section] * $flgid[$section]);
+					print "    Inlet volume estimate is $ivol[$section] cu.ft (based on valve 20 diameters from compressor).\n";
+				}
+			}
+		} elsif ($item == 5 && ! $value) {
+			my $qil = &promt1("Enter last stage inlet volume flow (CFM) (if known)", "5.1$suffix last stage inlet volume flow");
+			if ($qil) {
+				my $vrat = &promt1("Enter last stage volume ratio", "5.2$suffix last stage volume ratio");
+				$value = sprintf("%0.1f", 0.2 * $qil / $vrat); # 0.2 is an empirical constant based on ras gas simulations
+			} else {
+				&prompt(22, $section);
+				my $pr = &promt1("Enter design pressure ratio", "5.3$suffix design PR");
+				$value = sprintf("%0.1f", 0.2 * $qid[$section] / $pr);
+			}
+			if ($input_ctl[5][2]) {
+				$dvol[$section] = $bf[5][$section] = $value;
+			} else {
+				$dvol = $bf[5] = $value;
+			}
+			print "    Discharge volume estimate is $value cu.ft.\n";
+		} elsif ($item == 6 && ($config != 1 || $pc)) {
+			my $default = $p0d[0] || $bf[6];
+			$p0d[0] = &promt1("Enter design suction pressure (if not $default psia)", "6.1 design suction pressure");
+			$p0d[0] = $default unless $p0d[0];
+		} elsif ($item == 7) {
+			$t0 = $value + 459.67;
+			my $default = $tcwf || $value;
+			$tcwf = &promt1("Enter cooler outlet temperature (if not $default F)", "7.1 cooler outlet temperature");
+			$tcwf = $default unless $tcwf;
+			$tcw = $tcwf + 459.67;
+			if ($config == 3 || $pc) {
+				my $default = $t0d[0] ? $t0d[0] - 459.67 : $bf[7];
+				$t0d[0] = &promt1("Enter design suction temperature (if not $default F)", "7.2 design suction temperature");
+				$t0d[0] = ($t0d[0] ne '' ? $t0d[0] : $default) + 459.67;
+				if ($config == 3) {
+					for (my $i = 1; $i < $sections; ++$i) {
+						my $j = $i + 2;
+						$default = $t0d[$i] ? $t0d[$i] - 459.67 : $bf[7];
+						$t0d[$i] = &promt1("Enter design SL $i temperature (if not $default F)", "7.$j design SL $i temperature");
+						$t0d[$i] = ($t0d[$i] ne '' ? $t0d[$i] : $default) + 459.67;
+					}
+				}
+			}
+		} elsif ($item == 9) {
+			if ($config == 3) {
+				my ($label) = $section == 0 ? "Suction" : "SL $section";
+				$downstream[$section] = &yesno("    Does $label recycle line return downstream of $label throttle valve? ");
+			} elsif ($section == 0) {
+				my $label;
+				if ($config == 1) {
+					$valves = 1;
+					$label = "";
+				} elsif ($sections > 2) {
+					$valves = $sections;
+					$label = " Section 1";
+				} else {
+					$valves = &yesno("    Is there a separate HP recycle valve? ") ? 2 : 1;
+					$label = $valves > 1 ? " LP" : "";
+				}
+				$downstream[0] = &yesno("    Does$label recycle line return downstream of$label throttle valve? ");
+			} elsif ($section < $valves) {
+				my ($label) = $sections > 2 ? ("Section " . ($section + 1)) : "HP";
+				$downstream[$section] = &yesno("    Does $label recycle line return downstream of $label throttle valve? ");
+			}
+		} elsif ($item == 11 && $bf[11][$section] > 0) {
+			if ($bf[11][$section] =~ /% *$/) {
+				$value = $bf[11][$section] *= 0.01;
+			} elsif ($bf[11][$section] > 1.) {
+				$value = $bf[11][$section] *= 0.01;
+				warn "   WARNING: Throttle valve stroke fraction exceeds 1.0.\n";
+				warn "   Value has been taken as a percentage and converted to $bf[11][$section]\n";
+			}
+			if (! $bf[12][$section]) {
+				$thcv[$section] = &prompt(12, $section);
+			}
+		} elsif ($item == 18 && $bf[18] <= 0) {
+			warn "   Using default acceleration time of 10 seconds.\n";
+			$value = $bf[18] = 10.;
+		} elsif ($item == 19) {
+			$rpmf = &promt1("Enter final speed (if not $bf[19] RPM)", "19.1 final speed");
+			$rpmf = $bf[19] unless $rpmf;
+			$rpmh = $rpmf > $bf[19] ? $rpmf : $bf[19];
+			$rpmm = &promt1("Enter motor design speed (if not $bf[19] RPM)", "19.2 motor speed");
+			$rpmm = $bf[19] unless $rpmm;
+			printf "    Gear ratio is %0.3f\n", $bf[19] / $rpmm if $bf[19] != $rpmm;
+		} elsif ($item == 21) {
+			if (not $bf[21]) {
+				$mflt = &promt1("Enter motor full load torque (ft-lb)", "21.1 motor full load torque");
+			} elsif ($bf[21] =~ /kW$/) {
+				$bf[21] =~ s/kW$//;
+				$value = $bf[21] /= .746;
+			} elsif ($bf[21] =~ /MW$/) {
+				$bf[21] =~ s/MW$//;
+				$value = $bf[21] /= .000746;
+			}
+		} elsif ($item == 33) {
+			$tdd[$section] = $bf[33][$section] + 459.67;
+		} elsif ($item == 38 && ($bf[38][$section] > $MAXSPEEDS || $bf[38][$section] <= 0)) {
+			next; # illegal number of speed lines: reprompt
+		} elsif (($item - 40) % 47 == 0 && ($bf[$item][$section] > $MAXPTS || $bf[$item][$section] < 2)) {
+			next; # illegal number of points for a speed line: reprompt
+		}
+		if ($input_ctl[$item][3] =~ /\$section]/) {
+			$cmd = "\$$input_ctl[$item][3] = \"$value\"";
+		} elsif ($suffix) {
+			$cmd = "\$$input_ctl[$item][3]\[$section] = \"$value\"";
+		} else {
+			$cmd = "\$$input_ctl[$item][3] = \"$value\"";
+		}
+		eval $cmd;
+		return $value;
+	}
+}
+
+sub critical_valid {
+	if ($config != 3) {
+		return 1 if ($pc == 0.) == ($ct == 0.);
+		print "Optional critical point data is incomplete\n";
+		if (&yesno("Do you wish to remove the incomplete entry? ")) {
+			$pc = $ct = 0.;
+			return 1;
+		}
+	} else {
+		return 1 if $pc && $ct;
+		print "Mandatory critical point data is incomplete\n";
+	}
+	&prompt(16, undef) unless $pc;
+	&prompt(17, undef) unless $ct;
+	return $pc && $ct;
+}
+
+sub selinput {
+	my ($item, $oldvalue, $newvalue);
+	my ($i, $j, $base, $section, $suffix);
+
+	&set_map_labels();
+	for (;;) {
+		$item = uc(&promt1("Enter item number to change or 0 if complete: ", "sel"));
+		last if $item == 0 && &critical_valid();
+		if ($item =~ /[A-H]$/) {
+			$suffix = substr($item, -1);
+			$item =~ s/.$//;
+			$section = index("ABCDEFGH", $suffix);
+			next unless $section >= 0 && $input_ctl[$item][2] && $section < $sections;
+			$oldvalue = $bf[$item][$section];
+		} else {
+			$suffix = "";
+			if ($input_ctl[$item][2]) { # per-section input expected
+				next if $sections > 1; # need a suffix for multi-section;
+				$section = 0;
+				$oldvalue = $bf[$item][0];
+			} else {
+				$section = undef;
+				$oldvalue = $bf[$item];
+			}
+		}
+		next unless $input_ctl[$item][0];
+		$newvalue = &prompt($item, $section); 
+		print "Item $item$suffix ($input_ctl[$item][0]) changed from $oldvalue to $newvalue\n";
+	}
+	if ($detailed) {
+		@speed = @npts = @qi = @hd = @efwk = ();
+		for ($section = 0; $section < $sections; ++$section) {
+			for ($i = 1; $i <= $nspdline[$section]; ++$i) {
+				$base = 39 + 47 * ($i - 1);
+				$mspeed[$section][$i-1] = $bf[$base][$section];
+				$npts[$section][$i-1] = $bf[$base+1][$section];
+				for ($j = 0; $j < $npts[$section][$i-1]; ++$j) {
+					$qi[$section][$i-1][$j] = $bf[$base+2+3*$j][$section];
+					$hd[$section][$i-1][$j] = $bf[$base+3+3*$j][$section];
+					$efwk[$section][$i-1][$j] = $bf[$base+4+3*$j][$section];
+				}
+			}
+		}
+	}
+}
+
+sub wkef {
+	my ($hd, $efwk) = @_;
+# Input:
+#	$hd - head in ft-lb/lbm
+#	$efwk - either efficiency (unitless) or work in ft-lb/lbm
+# Returns:
+#	($wk, $ef) - work in ft-lb/lbm and efficiency (unitless)
+
+	if ($efwk >= 100. || $efwk >= $hd) {
+		return ($efwk, sprintf("%0.4f", $hd / $efwk));
+	} elsif ($efwk >= 1.) { # probably a percentage
+		$efwk *= 0.01;
+		return (sprintf("%0.1f", $hd / $efwk), $efwk);
+	} else {
+		return (sprintf("%0.1f", $hd / $efwk), $efwk);
+	}
+}
+
+sub vsize {
+	my ($pup, $pdn, $c1, $f, $mw, $tup) = @_;
+	my ($x, $sx, $scfh, $vv, $q);
+
+	# Fisher valve sizing equation
+	if ($pup < $pdn) {
+		($pup, $pdn) = ($pdn, $pup);
+	}
+	$x = 59.64 / $c1 * sqrt(($pup - $pdn) / $pup);
+	if ($x > 1.5708) {
+		$sx = 1.;
+	} else {
+		$sx = sin($x);
+	}
+	$vv = $Z * $r * $tup / ($pup * 144.); # cu.ft / lbm
+	$q = $f * $vv; # cfm
+	$scfh = $q * ($pup * 520. * 1. * 60.) / (14.7 * $tup * $Z);
+	return sprintf("%0.6g", 
+		$scfh / (sqrt(520. * 28.97 / ($mw * $tup)) * $c1 * $pup * $sx));
+
+}
+
+sub dump_details {
+	my ($fd, $label, @list) = @_;
+	my ($i, $m, $n);
+
+	$n = ($m = @list) - 1;
+	if ($m > 8) {
+		my $lines = int($n / 8) + 1;
+		$m = $n / $lines;
+	}
+	for ($i = 0; $i + $m < $n; $i += $m + 1) {
+		print $fd "$label @list[$i...$i+$m]\n";
+		$label =~ s/./ /g;
+	}
+	print $fd "$label @list[$i...$n]\n";
+}
+
+sub cencom {
+	my ($hd, $wk, $K, $Z, $r, $t, $sfp, $sft) = @_;
+
+	my ($ef, $pexp, $hdzr, $beta, $wkzr, $betax, $base, $tr, $pr);
+
+	# compressor calculations lifted from cencom.F
+	$sfp = 1 unless $sfp;
+	$sft = 1 unless $sft;
+	$ef = $hd / $wk;
+	$pexp = $ef * $K / ($K - 1.);			# "PEXP     = EF(IND)*XK(IND)/(XK(IND)-1.)"
+	$hdzr = $hd / ($Z * $r);				# "HDZR     = HD(IND)/(ZI(IND)*R(IND))"
+	$beta = $hdzr / $t;						# "BETA     = HDZR / (TI(IND) * XSTG(IND))"
+	$wkzr = $wk / ($Z * $r);				# "wkzr     = wk(ind) / (zi(ind) * r(ind))"
+	$betax = $wkzr / $t;					# "betax    = wkzr / (ti(ind) * xstg(ind))"
+	$base = $sfp * $betax * ($K - 1.) / $K;	# "base     = sfp(ind) * betax * (xk(ind) - 1.) / xk(ind)"
+	$tr = (1. + $base * $Z) ** $sft;		# "tr(ind)  = (1. + base * zi(ind)) ** sft(ind)"
+	$pr = (1. + $base) ** $pexp; 			# "pr(ind)  = (1. + base) ** pexp"
+	return ($pr, $tr, $ef);
+}
+
+sub input_summary {
+	my ($fd) = @_;
+
+	print $fd "\n\n$progid\n";
+	print $fd "    Run title: $title\n";
+	print $fd "    Job ID: $id  Run # $run  Plot file: $dir/startup.plot\n";
+	print $fd "    Comment: $comment\n";
+	if ($config == 1) {
+		print $fd "    Straight compressor\n";
+	} elsif ($config == 2) {
+		print $fd "    Iso-cooled compressor\n";
+	} else {
+		$n = $sections - 1;
+		print $fd "    $n sideload compressor\n";
+	}
+	print $fd "    Compressor suction volume: @ivol cu.ft\n";
+	if ($config == 3) {
+		print $fd "    Compressor discharge volume: $dvol cu.ft\n";
+	} else {
+		print $fd "    Compressor discharge volume: @dvol cu.ft\n";
+	}
+	print $fd "    Initial conditions: P = $p0 psia, T = $t0f F\n";
+	print $fd "    Discharge check valve downstream pressure: $pcvd psia\n";
+	for ($section = 0; $section < $valves; ++$section) {
+		$n = $section + 1;
+		print $fd "    A/S Valve $n data: Cv = $ascv[$section], C1 = $asc1[$section] recycling ",
+			$downstream[$section] ? "downstream" : "upstream", " of throttle valve\n";
+		if ($thopen[$section]) {
+			print $fd "    Throttle valve $n data: Cv = $thcv[$section], C1 = $thc1[$section], Stroke fraction = $thopen[$section]\n";
+		} else {
+			print $fd "    Throttle valve $n is closed\n";
+		}
+	}
+	print $fd "    Gas Data: MW = $mw, K = $K,",
+		($pc && $ct) ?  " PC = $pc, TC = $ct\n" : " Z = $Z\n";
+	print $fd "    Compressor performance data:\n";
+	print $fd "        Acceleration time: $atime sec.\n";
+	if ($rpmf != $rpmd || $rpmm != $rpmd) {
+		print $fd "        Design speed: $rpmd RPM (Motor: $rpmm RPM)\n";
+		print $fd "        Final speed:  $rpmf RPM\n";
+	} else {
+		print $fd "        Design speed: $rpmd RPM\n";
+	}
+	print $fd "        Bearing loss: @brgl HP at $rpmd RPM\n";
+	print $fd "        Design inlet flow: @qid CFM\n";
+	print $fd "        Design head:       @hdd ft-lb/lbm\n";
+	print $fd "        Design efficiency: @efd\n";
+	print $fd "        Design work:       @wkd ft-lb/lbm\n";
+	if ($detailed) {
+		my ($i, $section);
+
+		for ($section = 0; $section < $sections; ++$section) {
+			printf $fd "For section %d:\n", $section + 1 if $sections > 1;
+			print $fd "$nspdline[$section] speed lines\n";
+			for ($i = 1; $i <= $nspdline[$section]; ++$i) {
+				print $fd "Speed line $i: $mspeed[$section][$i-1] RPM, $npts[$section][$i-1] points\n";
+				&dump_details($fd, "Flow (CFM)      ", @{$qi[$section][$i-1]});
+				&dump_details($fd, "Head (ft-lb/lbm)", @{$hd[$section][$i-1]});
+				&dump_details($fd, "Efficiency      ", @{$ef[$section][$i-1]});
+				&dump_details($fd, "Work (ft-lb/lbm)", @{$wk[$section][$i-1]});
+			}
+		}
+	} else { # simplified map supplied
+		print $fd "        Stonewall inlet flow: @qist CFM\n";
+		print $fd "        Stonewall head:       @hdst ft-lb/lbm\n";
+		print $fd "        Stonewall efficiency: @efst\n";
+		print $fd "        Stonewall work:       @wkst ft-lb/lbm\n";
+		print $fd "        Surge inlet flow: @qisg CFM\n";
+		print $fd "        Surge head:       @hdsg ft-lb/lbm\n";
+		print $fd "        Surge efficiency: @efsg\n";
+		print $fd "        Surge work:       @wksg ft-lb/lbm\n";
+	}
+	if ($mflp || $mflt) {
+		print $fd "        Motor power:  $mflp HP\n";
+		print $fd "        Motor torque: $mflt ft-lb\n";
+	}
+}
+
+sub output_summary {
+	my ($fd) = @_;
+	my ($n, $target, $gear_ratio);
+
+	print $fd "                              Percent      Percent                     Compressor   Compressor   Compressor   Compressor\n";
+	print $fd "      Motor        Motor       Motor        Motor                       Suction      Discharge     Surge        Shaft\n";
+	print $fd "      Speed        Torque    Full Load    " .  ($mflt ? "Full Load" : "Peak Reqd") .
+		"       Time          Pressure     Pressure      Margin       Torque\n";
+	print $fd "      (RPM)        (ft-lb)     Speed        Torque        (sec)          (psia)       (psia)                    (ft-lb)\n";
+
+	$target = -0.001;
+	$gear_ratio = -$rpmm / $rpmh;
+	for ($n = 0; $n < @speed; ++$n) {
+		if ($time[$n] >= $target) {
+			print $fd "\n" if $sections > 1;
+			$ctorque[0][$n] = -$mtorque[$n] if $sections == 1;
+			printf $fd "%13.6g%13.6g%13.6g%13.6g%13.6g%13.6g%13.6g%13.6g%13.6g\n",
+				$speed[$n], $mtorque[$n], $pctspd[$n], $pcttrq[$n],
+				$time[$n], $psuction[0][$n], $pdischarge[0][$n],
+				$surge_margin[0][$n], $ctorque[0][$n] * $gear_ratio;
+			for ($section = 1; $section < $sections; ++$section) {
+				printf $fd "%65s%13.6g%13.6g%13.6g%13.6g\n", "",
+					$psuction[$section][$n], $pdischarge[$section][$n],
+					$surge_margin[$section][$n], $ctorque[$section][$n] * $gear_ratio;
+			}
+
+			$target += 0.05 * $atime;
+		}
+	}
+}
+
+$| = 1; # force flush of stdout after each write
+
+$debug = $ENV{"JIJ-DEBUG"};
+# $debug map
+#	1 - display convergence history for head map
+#	2 - display curve fit confirmations
+#	4 - display curves
+#	8 - display surge pressures for sideload machines
+#	16 - preserve work directory after run
+#	32 - edit input file before running
+#	64 - extrapolate curves to zero flow
+#  128 - extended time run
+#  256 - hide special features
+$debug = 0 unless $debug;
+$user = $<;
+$methsize = 0; # default to Elliott-Trisen method
+
+while (@ARGV) {
+	if ($ARGV[0] eq '-std') {
+		$user = 0;
+	} elsif ($ARGV[0] eq '-old') {
+		$methsize = 1;
+	} elsif ($ARGV[0] eq '-ccc') {
+		$methsize = 2;
+	} elsif ($ARGV[0] && -f $ARGV[0]) {
+		open STDIN, "<$ARGV[0]" or die "Can't open $ARGV[0] for reading:";
+	}
+	shift @ARGV;
+}
+$dvol = 0;
+@dvol = ();
+
+open TTY, "</dev/tty" or die "Error opening terminal: stopped "; 
+print "$progid\n\n";
+print "New features:\n1) Extended runs\n2) Program will recognize kW and MW suffixes on motor power and convert to HP. Suffixes are case-sensitive.\n";
+print "3) Improved sideload mass flow estimate in model.\n";
+print "4) Increased check valve downstream pressure limit to 2000 psia.\n";
+print "5) Changed anti-surge valve size estimate to agree with form 3229 minimum sizes\n";
+print "   Old (2003 CCC) sizing method is available using the -old command line option.\n";
+$server = `hostname`;
+chomp $server;
+if ($server =~ /^ss10$/i) {
+	die "\n$server is too slow for dynamic simulations. Use a faster server such as SS15.\n";
+	exit;
+}
+
+$save = undef;
+for (;;) {
+	&prompt(1, undef);
+	exit unless $id;
+	($idx = $id) =~ s([/\\?* `])(_)g; # make legal filename from ID
+	if (-f "$idx.rpt") {
+		my ($ans);
+		for (;;) {
+			print "Case $id has already been run and $idx.rpt already exists.\n";
+			print "Do you wish to overwrite the prior run? ";
+			$ans = <TTY>;
+			$ans =~ s/ *//;
+			last if $ans =~ /^[yn]/i;
+		}
+		last if $ans =~ /^y/i;
+		close STDIN;
+		open STDIN, "</dev/tty" or die "Can't reconnect to terminal:";
+	} else {
+		last;
+	}
+}
+open REPORT, ">$idx.rpt" or die "Error opening report file: stopped";
+open CURVE, ">$idx.csv" or die "Error opening plot file: stopped";
+if (open SAVE, ">/tmp/$idx.save.$$") {
+	$save = \*SAVE;
+	print SAVE "$id\n";
+	SAVE->autoflush(1);
+} else {
+	warn "Responses will not be saved: error creating save file";
+}
+
+&prompt(2, undef);
+&prompt(3, undef);
+if ($config != 3) {
+	$pc = $ct = 0;
+}
+if ($user == 5581 && ! ($debug & 256)) {
+	my ($ans);
+	for (;;) {
+		print "If offsets are needed, enter COMP offset, CONT offset, Valv offset, and SYS offset; else enter No: ";
+		$ans = <TTY>;
+		if ($ans =~ /^[Nn]/) {
+			($comp_offset, $control_offset, $valve_offset, $system_offset) = (0, 0, 0, 0);
+			last;
+		} else {
+			chomp $ans;
+			$ans =~ s/ *, */,/g;
+			$ans =~ s/ /,/g;
+			($comp_offset, $control_offset, $valve_offset, $system_offset) = split(',', $ans);
+			next if !defined($system_offset);
+			next if $comp_offset !~ /^[0-9]*$/;
+			next if $control_offset !~ /^[0-9]*$/;
+			next if $valve_offset !~ /^[0-9]*$/;
+			last if $system_offset =~ /^[0-9]*$/;
+		}
+	}
+}
+for ($section = 0; $section < $sections; ++$section) {
+	$qid[$section] = 0;
+	&prompt(4, $section);
+	&prompt(5, $section);
+	&prompt(6, $section);
+	&prompt(7, $section);
+	&prompt(8, $section);
+	&prompt(9, $section);
+	&prompt(10, $section);
+	&prompt(11, $section);
+
+	unless ($section) {
+		print "Gas Data\n";
+		&prompt(13, $section);
+		&prompt(14, $section);
+		&prompt(15, $section) unless $config == 3;
+		if ($config == 3 || $Z == 0.) {
+			for (;;) {
+				&prompt(16, $section);
+				&prompt(17, $section);
+				last if $pc && $ct;
+				if ($config == 3) {
+					print "Critical point data is mandatory for sideload configuration\n";
+				} else {
+					if ($pc == 0. && $ct == 0.) {
+						&prompt(15, $section);
+						last if $Z;
+					}
+					print "Critical point data is mandatory when Z is not specified\n";
+				}
+			}
+		}
+	}
+
+	print "Compressor Data\n" unless $section;
+	&prompt(18, $section);
+	&prompt(19, $section);
+	&prompt(20, $section);
+	&prompt(21, $section);
+	&prompt(31, $section) if $config == 3 && $section > 0; # prompt for sidestream volume flow
+	&prompt(22, $section) unless $qid[$section]; # qid may already have been entered
+	&prompt(23, $section);
+	&prompt(24, $section);
+
+	if (not $section) {
+		$detailed = &yesno("Do you wish to enter a detailed performance map? ");
+	}
+
+	if ($detailed) {
+		my ($i, $j, $base, $design);
+
+		&set_map_labels();
+		print "You now must enter the compressor performance map.  If you will be entering\n";
+		print "multiple speed lines, enter them in order by increasing speed.  Enter each\n";
+		print "speed line ordered by increasing flow from surge point to stonewall.\n";
+		&prompt(38, $section);
+		for ($i = 1; $i <= $nspdline[$section]; ++$i) {
+			$base = 39 + 47 * ($i - 1);
+			$mspeed[$section][$i-1] = &prompt($base, $section);
+			$npts[$section][$i-1] = &prompt($base+1, $section);
+			for ($j = 0; $j < $npts[$section][$i-1]; ++$j) {
+				$qi[$section][$i-1][$j] = &prompt($base+2+3*$j, $section);
+				$hd[$section][$i-1][$j] = &prompt($base+3+3*$j, $section);
+				$efwk[$section][$i-1][$j] = &prompt($base+4+3*$j, $section);
+			}
+		}
+		$design = 0;
+		for ($i = 1; $i <= $nspdline[$section]; ++$i) {
+			if (abs($mspeed[$section][$i-1] - $rpmd) < .1) {
+				$design = $i;
+				for ($j = 0; $j < $npts[$section][$i-1]; ++$j) {
+					if (abs($qi[$section][$i-1][$j] - $qid[$section]) < .1 &&
+							abs($hd[$section][$i-1][$j] - $hdd[$section]) < .1 &&
+							abs($efwk[$section][$i-1][$j] - $efwkd[$section]) < .1) {
+						$design = -1;
+					}
+				}
+			}
+		}
+		if ($design == 0) {
+			print "WARNING: the design speed line is missing from the map.\n";
+		} elsif ($design > 0) {
+			--$design;
+			print "$qid[$section]\n";
+			for ($j = 0; $j < $npts[$section][$design]; ++$j) {
+				print "$qi[$section][$design][$j] $qi[$section][$design][$j+1]\n";
+				if ($qi[$section][$design][$j] <= $qid[$section] && $qi[$section][$design][$j+1] >= $qid[$section]) {
+					splice @{$qi[$section][$design]},$j+1,0,$qid[$section];
+					splice @{$hd[$section][$design]},$j+1,0,$hdd[$section];
+					splice @{$efwk[$section][$design]},$j+1,0,$efwkd[$section];
+					++$npts[$section][$design];
+					last;
+				}
+			}
+		}
+	} else {
+		&prompt(25, $section);
+		&prompt(26, $section);
+		&prompt(27, $section);
+
+		&prompt(28, $section);
+		&prompt(29, $section);
+		&prompt(30, $section);
+	}
+}
+
+$run = 0;
+
+$selective_mode = 0;
+RUN: for(;;)  {
+	$prev_id = $id;
+	CONFIRM: for (;;) {
+		&selinput() if $selective_mode;
+		$p0d[0] = $p0 unless $p0d[0];
+		if (! @t0d) {
+			@t0d =  ($t0, ($tcw) x ($sections - 1));
+		} else {
+			$t0d[0] = $t0 unless defined($t0d[0]);
+			for ($section = 1; $section < $sections; ++$section) {
+				$t0d[$section] = $tcw unless defined($t0d[$section]);
+			}
+		}
+
+		$selective_mode = 0;
+		for ($section = 0; $section < $sections; ++$section) {
+			($wkd[$section], $efd[$section]) = &wkef($hdd[$section], $efwkd[$section]);
+			$n = $section + 1;
+
+			if ($detailed) {
+				my ($i, $j);
+
+				$qisg[$section] = 0;
+				for ($i = 0; $i < $nspdline[$section]; ++$i) {
+					for ($j = 0; $j < $npts[$section][$i]; ++$j) {
+						($wk[$section][$i][$j], $ef[$section][$i][$j]) = &wkef($hd[$section][$i][$j], $efwk[$section][$i][$j]);
+					}
+					if ($mspeed[$section][$i] == $rpmd) { # get surge point at design speed to estimate A/S valve size
+						$qisg[$section] = $qi[$section][$i][0];
+						$hdsg[$section] = $hd[$section][$i][0];
+						$wksg[$section] = $wk[$section][$i][0];
+					}
+				}
+				unless ($qisg[$section]) {
+					$qisg[$section] = $qi[$section][$nspdline[$section]-1][0]; # get surge point at maximum speed in case design speed is missing from the map
+					$hdsg[$section] = $hd[$section][$nspdline[$section]-1][0];
+					$wksg[$section] = $wk[$section][$nspdline[$section]-1][0];
+				}
+			} else {
+				if (!-t STDIN && $qisg[$section] && $qist[$section] && $hdsg[$section] &&
+						$hdst[$section] && $efwksg[$section] && $efwkst[$section]) {
+					my ($wst) = &wkef($hdst[$section], $efwkst[$section]);
+					my ($wsg) = &wkef($hdsg[$section], $efwksg[$section]);
+					if ($qisg[$section] > $qist[$section] && $hdsg[$section] < $hdst[$section] && $wsg < $wst) {
+						# all values were supplied in input file in 'old' order: swap surge and stonewall points
+						($qisg[$section], $qist[$section]) = ($qist[$section], $qisg[$section]);
+						($hdsg[$section], $hdst[$section]) = ($hdst[$section], $hdsg[$section]);
+						($efwksg[$section], $efwkst[$section]) = ($efwkst[$section], $efwksg[$section]);
+					}
+				}
+				if ($qist[$section]) {
+					if ($qist[$section] <= $qid[$section]) {
+						print "Section $n stonewall flow $qist[$section] is below design $qid[$section]\n";
+						$selective_mode = 1;
+					}
+				} else {
+					$bf[25][$section] = $qist[$section] = $qid[$section] * ($mw < 30. ? 1.20 : 1.07);
+					print "    Estimated stonewall volume flow: $qist[$section] CFM\n";
+				}
+				if ($hdst[$section]) {
+					if ($hdst[$section] >= $hdd[$section]) {
+						print "Section $n stonewall head $hdst[$section] exceeds design $hdd[$section]\n";
+						$selective_mode = 1;
+					}
+				} else {
+					$bf[26][$section] = $hdst[$section] = $hdd[$section] * ($mw < 30. ? 0.85 : 0.80);
+					print "    Estimated stonewall head: $hdst[$section] ft-lb/lbm\n";
+				}
+				unless ($efwkst[$section]) {
+					$bf[27][$section] = $efwkst[$section] = $efd[$section] * ($mw < 30. ? 0.90 : 0.85);
+					print "    Estimated stonewall efficiency: $efwkst[$section]\n";
+				}
+				($wkst[$section], $efst[$section]) = &wkef($hdst[$section], $efwkst[$section]);
+				if ($qisg[$section]) {
+					if ($qisg[$section] >= $qid[$section]) {
+						print "Section $n surge flow $qisg[$section] exceeds design $qid[$section]\n";
+						$selective_mode = 1;
+					}
+				} else {
+					$bf[28][$section] = $qisg[$section] = $qid[$section] * ($mw < 30. ? 0.75 : 0.85);
+					print "    Estimated surge volume flow: $qisg[$section] CFM\n";
+				}
+				if ($hdsg[$section]) {
+					if ($hdsg[$section] <= $hdd[$section]) {
+						print "Section $n surge head $hdsg[$section] is below design $hdd[$section]\n";
+						$selective_mode = 1;
+					}
+				} else {
+					$bf[29][$section] = $hdsg[$section] = $hdd[$section] * ($mw < 30. ? 1.05 : 1.02);
+					print "    Estimated surge head: $hdsg[$section] ft-lb/lbm\n";
+				}
+				unless ($efwksg[$section]) {
+					$bf[30][$section] = $efwksg[$section] = $efd[$section] * ($mw < 30. ? 0.90 : 0.85);
+					print "    Estimated surge efficiency: $efwksg[$section]\n";
+				}
+				($wksg[$section], $efsg[$section]) = &wkef($hdsg[$section], $efwksg[$section]);
+			}
+			next CONFIRM if $selective_mode;
+
+			$r = 1545. / $mw;
+
+			if ($sections > 1) {
+				my ($tr, $pr, $pd, $tdf);
+
+				&zcalc($p0d[$section], $t0d[$section]) if $pc && $ct;
+				$sfp[$section] = 1. unless $sfp[$section];
+				$sft[$section] = 1. unless $sft[$section];
+				($pr, $tr) = &cencom($hdd[$section], $wkd[$section], $K, $Z, $r, $t0d[$section], $sfp[$section], $sft[$section]);
+				$pd = $p0d[$section] * $pr;
+				$td = $t0d[$section] * $tr;
+				$tdf = $td - 459.67;
+				$n = $section + 1;
+				print "For section $n:\n";
+				print "    Calculated design pressure ratio:        $pr\n";
+				print "    Calculated design temperature ratio:     $tr\n";
+				print "    Calculated design discharge pressure:    $pd\n";
+				print "    Calculated design discharge temperature: $tdf\n";
+				if (! &yesno("    Is this correct? ")) {
+					&prompt(32, $section); # design discharge pressure
+					&prompt(33, $section); # design discharge temperature
+					$pdd[$section] = $pd unless $pdd[$section];
+					$tdd[$section] = $td unless $tdd[$section] ne '';
+					&scfac($section, $Z, $t0d[$section]);
+					$pd = $pdd[$section];
+					($pr, $tr) = &cencom($hdd[$section], $wkd[$section], $K, $Z, $r, $t0d[$section], $sfp[$section], $sft[$section]);
+					$pd = $p0d[$section] * $pr;
+					$td = $t0d[$section] * $tr;
+					$tdf = $td - 459.67;
+					if ($user == 5581 && ! ($debug & 256)) {
+						print "    Recalculated design pressure ratio:        $pr\n";
+						print "    Recalculated design temperature ratio:     $tr\n";
+						print "    Recalculated design discharge pressure:    $pd\n";
+						print "    Recalculated design discharge temperature: $tdf\n";
+					}
+				}
+				$p0d[$section+1] = $config == 2 ? $pd * 0.97 : $pd;
+			}
+
+			# estimate A/S valve size if needed
+			if ($config == 1 || ($config == 2 && $valves != 1)) {
+				unless ($asc1[$section]) {
+					$bf[10][$section] = $asc1[$section] = 32;
+					print "\n    A/S $n C1 not supplied: C1 = 32. assumed.\n";
+				}
+				unless ($ascv[$section]) {
+					my ($tr, $pr, $pd);
+
+					&zcalc($p0d[$section], $t0d[$section]) if $pc && $ct;
+					($pr, $tr) = &cencom($hdsg[$section], $wksg[$section], $K, $Z, $r, $t0d[$section], $sfp[$section], $sft[$section]);
+					$pd = $p0d[$section] * $pr;
+					&zcalc($p0d[$section], $tcw) if $pc && $ct;
+					$v = $Z * $r * $tcw / ($p0d[$section] * 144.);
+					$f = $qisg[$section] / $v;
+					$bf[9][$section] = $ascv[$section] = &vsize($pd, $p0d[$section], $asc1[$section], $f * 1.8, $mw, $tcw);
+
+					print "\n    A/S $n Cv not supplied: Cv = $ascv[$section] estimated.\n";
+					printf "    Based on upstream conditions of %0.2f psia, %0.1f F;\n", $pd, $tcwf;
+					printf "             surge flow of %0.1f lb/min (%0.1f CFM);\n", $f, $qisg[$section];
+					printf "             and %0.2f psia downstream.\n", $p0d[$section];
+					print  "    Upstream condition based on surge head and efficiency\n";
+				}
+			}
+
+			# estimate throttle valve size if needed
+			if ($thcv[$section]) {
+				print "    Throttle valve C1 = $thc1[$section] assumed.\n" unless $thc1[$section];
+				$thc1[$section] = 25.; # eventually this will be a funtion of $thopen[$section]
+			} else {
+				my ($thvpd) = 0.98;
+
+				$thc1[$section] = 25.; # eventually this will be a funtion of $thopen[$section]
+				&zcalc($p0d[$section], $t0d[$section]) if $pc && $ct;
+				$v = $Z * $r * $t0d[$section] / ($p0d[$section] * 144.);
+				$f = $qid[$section] / $v;
+				if ($config == 3 && $section > 0) {
+					$f = $qsl[$section] / $v;
+				}
+				$bf[12][$section] = $thcv[$section] = &vsize($p0d[$section] / $thvpd, $p0d[$section], $thc1[$section], $f, $mw, $t0d[$section]);
+				if ($config == 3 && $section > 0) {
+				} elsif ($section >= $valves) {
+					$thopen[$section] = 1.;
+				} elsif ($thopen[$section]) {
+					print "\n    Throttle Valve $n data not supplied: C1 = $thc1[$section] assumed; Cv = $thcv[$section] estimated.\n";
+					printf "    Based on upstream conditions of %0.2f psia, %0.1f R;\n", $p0d[$section] / $thvpd, $t0d[$section];
+					printf "             design compressor flow of %0.1f CFM (%0.1f lb/min);\n", $qid[$section], $f;
+					printf "             and %0.2f psia downstream.\n", $p0d[0];
+					$thvpd = sprintf("%0.1f", (1. - $thvpd) * 100.);
+					print  "    Upstream condition based on $thvpd% pressure drop across valve.\n";
+				}
+			}
+		}
+
+		if ($config == 3) {
+			my (@fss, @fsst, $pr, $tr, $fd, $pd, $td, $tx, $fpr, $fex, @tms, $qc, $fs);
+
+			# calculate side stream mass flows at design for drum size estimate
+			&zcalc($p0d[0], $t0d[0]);
+			$v = $Z * $r * $t0d[0] / ($p0d[0] * 144.);
+			$fd = sprintf("%0.1f", $qid[0] / $v);
+			$psd[0] = $p0d[0];
+			$tmd[0] = $t0d[0];
+			$fsd[0] = $fd;
+			$fs = sprintf("%0.1f", $qisg[0] / $v);
+			$fsst[0] = $fss[0] = $fs;
+if ($user == 5581 && ! ($debug & 256)) {
+print "0) $qisg[0] $qid[0] $fs $fss[0] $v $Z $r $t0d[0] $p0d[0]\n";
+}
+			($pr, $tr) = &cencom($hdd[0], $wkd[0], $K, $Z, $r, $t0d[0], $sfp[0], $sft[0]);
+			$pd = $p0d[0] * $pr;
+			$td = $tdd[0] || ($t0d[0] * $tr);
+			print "\n0) $pd $td\n\n" if $debug & 8;
+			for ($section = 1; $section < $sections; ++$section) {
+				my ($vsl, $vmix);
+				$fpr = $fd;
+				# calculate side stream mass flow
+				&zcalc($pd, $t0d[$section]);
+				$vsl = $Z * $r * $t0d[$section] / ($pd * 144.);
+				$fex = sprintf("%0.1f", $qsl[$section] / $vsl);
+				$fd = $fpr + $fex;
+				$tx = ($td * $fpr + $t0d[$section] * $fex) / $fd;
+				# calculate mix temperature & volume flow
+				&zcalc($pd, $tx);
+				$vmix = $Z * $r * $tx / ($pd * 144.);
+				$qc = $fd * $vmix;
+				if (abs($qc / $qid[$section] - 1.) > 0.05) {
+					print "Check input: calculated volume flow at mix $section is $qc, but $qid[$section] was entered\n";
+				}
+				$psd[$section] = $pd;
+				$fsd[$section] = $fex;
+				$tmd[$section] = $tx;
+				($pr, $tr) = &cencom($hdd[$section], $wkd[$section], $K, $Z, $r, $tx, $sfp[$section], $sft[$section]);
+				$pd = $pd * $pr;
+				$td = $tdd[$section] || ($tx * $tr);
+				print "$section) $pd $td\n\n" if $debug & 8;
+				$fpr = $fs;
+				# estimate surge mass flow
+				$fs = $fd * $qisg[$section] / $qid[$section];
+				$fsst[$section] = $fs;
+				$fss[$section] = $fs - $fpr;
+if ($user == 5581 && ! ($debug & 256)) {
+print "$section) $qisg[$section] $qid[$section] $fs $fss[$section]\n";
+}
+			}
+			for ($section = 0; $section < @ivol; ++$section) {
+				if ($ivol[$section] == 0.) {
+					my ($pid, $what, $qid, $tidf);
+
+					print "\n";
+					if ($p0d[$section] != 0.) {
+						if ($section == 0) {
+							$p0d[0] = &promt1("Enter design suction pressure", "ps");
+							$what = "suction";
+						} else {
+							$p0d[$section] = &promt1("Enter sideload $section inlet pressure", "psl $section");
+							$what = "sideload $section";
+						}
+					}
+					$pid = $p0d[$section] || $p0; # use starting pressure as a last resort
+					if ($section == 0) {
+						$qid = $qid[$section];
+					} else {
+						$qid = $qsl[$section];
+					}
+					# the following expression is a curve fit of Ras Gas 1 & 3 data
+					my $t1 = 5.4248 * exp(0.3735 * log($pid)); # capacity of suction drum in seconds of flow
+					$ivol[$section] = sprintf("%0.1f", $qid * $t1 / 60.);
+					print "\n    Estimated $what drum size is $ivol[$section] cu.ft.\n";
+					if ($tidf ne "N/A") {
+						print "        Based on $fsd[$section] lb/min flow at $pid psia/$tidf F ($qid CFM)\n";
+					} else {
+						print "        Based on $qid cfm at $pid psia\n";
+					}
+				}
+			}
+
+			zcalc($pd, $tcw);
+			$v = $Z * $r * $tcw / ($pd * 144.);
+			for ($section = 0; $section < $sections; ++$section) {
+				$n = $section + 1;
+				unless ($asc1[$section]) {
+					$bf[10][$section] = $asc1[$section] = 32;
+					print "\n    A/S $n C1 not supplied: C1 = 32. assumed.\n";
+				}
+				unless ($ascv[$section]) {
+					if ($fss[$section] >= 0.) {
+						my ($flow_req);
+						if ($section) {
+							if ($methsize == 1) {
+								$flow_req = $fsst[$section] * 1.6 - $fsst[$section-1] * 1.1;
+							} elsif ($methsize == 2) {
+								$flow_req = $fsst[$section] * 1.6 - $fsst[$section-1] * 1.1;
+								$flow_req = 1.8 * $fsst[$section] - (1. + .8 * $fsst[$section-1] / $fsst[$section]) * $fsst[$section-1];
+							} else {
+								$flow_req = 1.8 * ($fsst[$section] - $fsst[$section-1]);
+							}
+						} else {
+							$flow_req = $fsst[$section] * 1.8;
+						}
+						$bf[9][$section] = $ascv[$section] = &vsize($pd, $p0d[$section], $asc1[$section], $flow_req, $mw, $tcw);
+						print "\n    A/S $n Cv not supplied: Cv = $ascv[$section] estimated.\n";
+						printf "    Based on upstream conditions of %0.2f psia, %0.1f F;\n", $pd, $tcwf;
+						printf "             required flow of %0.1f lb/min;\n", $flow_req;
+						printf "             and %0.2f psia downstream.\n", $p0d[$section];
+						printf "        Required flow based on %0.1f lb/min sectional surge flow\n", $fsst[$section];
+						printf "             and %0.1f lb/min surge flow from previous section\n", $fsst[$section-1] if $section;
+					} else {
+						$bf[9][$section] = $ascv[$section] = &vsize($p0d[$section], $p0d[0], $asc1[$section], -$fss[$section] * 1.8, $mw, $tmd[$section]);
+						print "\n    A/S $n Cv not supplied: Cv = $ascv[$section] estimated.\n";
+						printf "    Based on upstream conditions of %0.2f psia, %0.1f F;\n", $p0d[$section], $tmd[$section];
+						printf "             surge flow of %0.1f lb/min;\n", $fss[$section];
+						printf "             and %0.2f psia downstream.\n", $p0d[0];
+
+					}
+				}
+			}
+		} else {
+			for ($section = 0; $section < @ivol; ++$section) {
+				if ($ivol[$section] == 0.) {
+					my ($pid, $what);
+
+					print "\n";
+					if ($section == 0) {
+						$pid = &promt1("Enter design suction pressure", "ps");
+						$what = "suction";
+					} else {
+						$pid = &promt1("Enter iso-cooler design pressure", "pic");
+						$what = "iso-cool";
+					}
+					$pid = $p0 unless $pid; # use starting pressure as a last resort
+					# the following expression is a curve fit of Ras Gas 1 & 3 data
+					my $t1 = 5.4248 * exp(0.3735 * log($pid)); # capacity of suction drum in seconds of flow
+					$ivol[$section] = sprintf("%0.0f", $qid[$section] * $t1 / 60.);
+					print "\n    Estimated $what drum size is $ivol[$section] cu.ft.\n";
+					print "        Based on $qid[$section] CFM at $pid psia\n";
+				}
+			}
+
+			if ($config == 2 && $valves == 1) {
+				unless ($asc1[0]) {
+					$bf[10][0] = $asc1[0] = 32;
+					print "\n    A/S C1 not supplied: C1 = 32. assumed.\n";
+				}
+				unless ($ascv[0]) {
+					my ($tr1, $tr0, $pr1, $pr0, $td, $pd, $qu, $f0, $f1, $v);
+
+					&zcalc($p0d[0], $t0d[0]) if $pc && $ct;
+					($pr0, $tr0) = &cencom($hdsg[0], $wksg[0], $K, $Z, $r, $t0d[0], $sfp[0], $sft[0]);
+					&zcalc($p0d[0] * $pr1, $t0d[1]) if $pc && $ct;
+					($pr1, $tr1) = &cencom($hdsg[1], $wksg[1], $K, $Z, $r, $t0d[1], $sfp[1], $sft[1]);
+					$pd = $p0d[0] * $pr0 * $pr1;
+
+					&zcalc($p0d[1], $tcw);
+					$v = $Z * $r * $tcw / ($p0d[1] * 144.);
+					$f1 = $qisg[1] / $v;
+
+					&zcalc($p0d[0], $tcw);
+					$v = $Z * $r * $tcw / ($p0d[0] * 144.);
+					$f0 = $qisg[0] / $v;
+
+					$bf[9][0] = $ascv[0] = &vsize($pd, $p0d[0], $asc1[0], max($f0, $f1) * 1.8, $mw, $tcw);
+
+					print "\n    A/S Cv not supplied: Cv = $ascv[0] estimated.\n";
+					printf "    Based on upstream conditions of %0.2f psia, %0.1f F;\n", $pd, $tcwf;
+					printf "             surge flows of %0.1f CFM and %0.1f CFM;\n", $qisg[0], $qisg[1];
+					printf "             and %0.2f psia downstream.\n", $p0d[0];
+					print  "    Upstream condition based on surge head and efficiency\n";
+				}
+			}
+		}
+
+		if ($prev_id ne $id) {
+			# ID was changed from previous case: reset run counter
+			$run = 0;
+			$prev_id = $id;
+			close REPORT;
+			close CURVE;
+			($idx = $id) =~ s([/\\?* '])(_)g; # make legal filename from ID
+			open REPORT, ">$idx.rpt" or die "Error opening report file: stopped";
+			open CURVE, ">$idx.csv" or die "Error opening plot file: stopped";
+		}
+		$dir = sprintf("%s.%02d", $idx, $run);
+
+		($sec, $min, $hour, $day, $mon, $year) = localtime(time()); # get timestamp now (for consistent values throughout)
+		$title = sprintf("%0.41s on %04d-%02d-%02d at %02d:%02d",
+			ucfirst("$id $comment"), $year + 1900, $mon + 1, $day, $hour, $min);
+
+		if ($bf[21]) {
+			$mflt = sprintf("%0.2f*", $mflp * 5252.1131 / $rpmm);
+		} elsif ($mflt) {
+			$mflp = sprintf("%0.2f*", $mflt * $rpmm / 5252.1131);
+		}
+
+		if ($detailed) {
+			my @x = (0.02, 0.04, 0.05, 0.06);
+			my @y = (0.85, 0.5, 0., -10.);
+			my ($section, $i, $j, $n, $dhdqcv, $dhdqex, $dwdq, $dq, $q, $h, $w, $rs);
+
+			for ($section = 0; $section < $sections; ++$section) {
+				for ($i = 0; $i < $nspdline[$section]; ++$i) {
+					$n = $npts[$section][$i];
+					if ($hd[$section][$i][$n-1] > 0.) { # extend curve to zero head
+						# slope of end of head curve
+						$dhdqcv = ($hd[$section][$i][$n-2] - $hd[$section][$i][$n-1]) / ($qi[$section][$i][$n-2] - $qi[$section][$i][$n-1]);
+						# slope of beginning of extension
+						$dhdqex = (-.15 * $hd[$section][$i][$n-1]) / (.02 * $qi[$section][$i][$n-1]);
+						$rs = 0.9 * $dhdqex / $dhdqcv;
+						$rs = 1. if $rs > 1.;
+						$dwdq = ($wk[$section][$i][$n-2] - $wk[$section][$i][$n-1]) / ($qi[$section][$i][$n-2] - $qi[$section][$i][$n-1]);
+						for ($j = 0; $j < @x; ++$j) {
+							$dq = $qi[$section][$i][$n-1] * $rs * $x[$j];
+							$q = $qi[$section][$i][$n-1] + $dq;
+							$h = $hd[$section][$i][$n-1] * $y[$j];
+							$w = $wk[$section][$i][$n-1] + $dwdq * $dq;
+							$qi[$section][$i][$n+$j] = sprintf("%0.2f", $q);
+							$hd[$section][$i][$n+$j] = sprintf("%0.2f", $h);
+							$wk[$section][$i][$n+$j] = sprintf("%0.2f", $w);
+							$ef[$section][$i][$n+$j] = sprintf("%0.5f", $h / $w);
+						}
+						$npts[$section][$i] += 4;
+					}
+				}
+			}
+		}
+
+		&input_summary(\*STDOUT);
+
+		if (($user == 5581 && ! ($debug & 256) )|| $p0 == 0) {
+			my ($j, $sumvol, $sumpvol) = (0, 0, 0);
+			if ($config == 2) {
+				for ($j = 0; $j < $sections; ++$j) {
+					$sumvol += $ivol[$j] + $dvol[$j];
+					$sumpvol += $ivol[$j] * $p0d[$j] + $dvol[$j] * $p0d[$j+1];
+				}
+			} else {
+				for ($j = 0; $j < $sections; ++$j) {
+					$sumvol += $ivol[$j];
+					$sumpvol += $ivol[$j] * $p0d[$j];
+				}
+				$sumvol += $dvol;
+				$sumpvol += $dvol * $p0d[$sections];
+			}
+			printf "\nEstimated settle-out pressure %0.2f\n\n", $sumpvol / $sumvol;
+			if ($p0 == 0) {
+				$p0 = $sumpvol / $sumvol;
+			}
+		}
+		if ($pc && $ct) {
+			my $acf = 0.1524;
+			my $tdew = &tsat($p0 / $pc, $ct, $acf); # determine saturation temperature
+			if ($t0 < $tdew) {
+				my $tdewf = $tdew - 459.67;
+				print "Initial temperature of $t0f F is below dew point of $tdewf F\n";
+				$selective_mode = 1;
+				next CONFIRM;
+			}
+		}
+
+		# we will prompt to save the input file if it exists and if any
+		# input came from a terminal (rather than an input file).
+		$save_prompt ||= $save && -t STDIN;
+
+		print "\n";
+
+		for (my $i = 1; $i <= $sections; ++$i) {
+			if ($flgid[$i-1] && $downstream[$i-1]) {
+				print "    You chose to calculate suction volume for section $i based on locating the\n";
+				print "throttle valve 10 diameters from compressor flange but also selected that the\n";
+				print "recycle line returns downstream of the throttle valve.  This combination will\n";
+				print "result in the recycle flow bypassing the suction drum, which is not good design\n";
+				print "practice.\n";
+			}
+		}
+		if ($atime > 20) { # longer acceleration times imply VFD usage
+			my @throttled;
+
+			for (my $i = 1; $i <= $sections; ++$i) {
+				if ($flgid[$i-1]) {
+					push @throttled, $i;
+				}
+			}
+			if (@throttled > 0) {
+				print "    You chose to calculate suction volume for section(s) @throttled based on locating a\n";
+				print "throttle valve 10 diameters from compressor flange but also selected a startup\n";
+				print "time that is appropriate for a VFD startup. This combination is unusual and can\n";
+				print "cause extremely long simulation runs.\n";
+			}
+		}
+		last CONFIRM if &yesno("    Is this data OK? ");
+		$selective_mode = 1;
+	}
+
+	&input_summary(\*REPORT);
+
+	unlink $dir if -d $dir;
+	system "/bin/rm -rf $dir" if -d $dir;
+	system "mkdir $dir" unless -d $dir;
+	open JOB, ">$dir/startup" or die;
+	my $prefix = ucfirst($id);
+	print JOB "Prefix $prefix\n";
+	print JOB "Suffix $comment run $run\n";
+	print JOB "/* SOURCE CODE\n";
+	$atime .= "." if index($atime, '.') < 0;
+	for (my $i = 0; $i < $sections; ++$i) {
+		$dcool[$i] = $t0;
+	}
+	$rpmc = $rpmm * $rpmf / $rpmh;
+
+	if ($config != 3) {
+		&stdmodel($sections);
+	} else {
+		&sdlmodel($sections);
+	}
+
+	print JOB "/* INPUT DATA\n";
+	print JOB " 2. 1. $rpmm $rpmm 0 1 0\n";
+	print JOB " &NAMEL\n";
+
+	&zcalc($p0, $t0) if $pc && $ct;
+	$v = $Z * $r * $t0 / ($p0 * 144.);
+	$f = sprintf("%0.1f", $qid[0] / $v);
+
+	print JOB " FGES(" . (1 + $system_offset) . ") = $f\n";
+
+	if ($p0d[0] != $p0 || $t0d[0] != $t0) {
+		&zcalc($p0d[0], $t0d[0]) if $pc && $ct;
+		$v = $Z * $r * $t0d[0] / ($p0d[0] * 144.);
+		$f = sprintf("%0.1f", $qid[0] / $v);
+	}
+
+	if ($config != 3) {
+		my ($t, $i, $j, $nc);
+
+		print JOB " tol = 0.00001\n";
+		$nc = 0;
+		for ($i = 0; $i < $sections; ++$i) {
+			&volume(++$nc, $ivol[$i], $p0d[$i] * 1.02, $p0d[$i], $t0d[$i], $f);
+			$t = &cooler(++$nc, $scool[$i], $p0d[$i], $t0d[$i], $f);
+			($pd, $td) = &compressor(++$nc, $hdd[$i], $wkd[$i], $brgl[$i], $p0d[$i], $t, $f, $qisg[$i], $qist[$i], $sfp[$i], $sft[$i]);
+			$td = &cooler(++$nc, $dcool[$i], $pd, $td, $f);
+			&volume(++$nc, $dvol[$i], $pd, $pd * 0.98, $td, $f);
+			$j = $i + 1;
+			if ($i < $valves) {
+				print JOB " VCV($j) = $ascv[$i]\n";
+				print JOB " VC1($j) = $asc1[$i]\n";
+			}
+			print JOB " PI($j) = $p0d[$i]\n";
+			print JOB " TI($j) = $t0d[$i]\n";
+			my $pd1 = $pd * 0.98 * 0.98;
+			print JOB " PP($j) = $pd1\n";
+			$j += $sections;
+			print JOB " POPEN($j) = 1.\n";
+			my $thopen = $thopen[$i];
+			print JOB " CLIM($j) = $thopen\n";
+			if ($i == 0) {
+				$j = 1;
+			} else {
+				$j = 5 * $i;
+			}
+			print JOB " CCV($j) = $thcv[$i]\n";
+			print JOB " CC1($j) = $thc1[$i]\n";
+		}
+
+		my $motor = 5 * $sections + 1;
+		print JOB " RPMD($motor) = $rpmm\n";
+		print JOB " GHPD($motor) = " . ($mflp || 100000) . "\n";
+		print JOB " ICONFG($motor) = 16\n";
+		for (my $i = 1; $i <= $sections; ++$i) {
+			my $k = 5 * $i;
+			my $j = $k - 4;
+			print JOB "nit($i) = $k\n";
+			print JOB "inco($i) = $j\n";
+			print JOB "nco($i) = $k\n";
+			print JOB "jcon($i) = 2\n";
+		}
+		$n = 5 * $sections + 1;
+		print JOB "npart = $n\n";
+		print JOB " ishaft(1...$n) = 1\n";
+		print JOB " cciner(1...$n) = 0\n";
+		print JOB "ncont = $valves\n";
+		print JOB "nsys = $sections\n";
+	} else {
+		my ($i, $fpr, $tx, $fex);
+
+		print JOB " tol = 0.00000001\n";
+		&volume(1 + $comp_offset, $ivol[0], $p0d[0] * 1.02, $p0d[0], $t0d[0], $f, $f); # suction drum
+		&volume(2 + $comp_offset, 0., $p0d[0], $p0d[0], $t0d[0], $f); # place for suction orifice
+		&zcalc($p0d[0], $t0d[0]);
+		($pd, $td) = &compressor(3 + $comp_offset, $hdd[0], $wkd[0], $brgl[0], $p0d[0], $t0d[0], $f, $qisg[0], $qist[0], $sfp[0], $sft[0]); # 1st compressor section
+		for ($i = 1; $i < $sections; ++$i) {
+			$n = $i + $system_offset;
+			print JOB " PP($n) = $pd\n";
+			$fpr = $f;
+			if (defined($qsl[$i])) { # more accurated fex calculation based on qsl
+				# calculate side stream mass flow
+				&zcalc($pd, $t0d[$i]);
+				my $vsl = $Z * $r * $t0d[$i] / ($pd * 144.);
+				$fex = sprintf("%0.1f", $qsl[$i] / $vsl);
+				$f = $fpr + $fex;
+				$tx = $fex < 0 ? $td : (($td * $fpr + $t0d[$i] * $fex) / $f);
+			} else { # old way if qsl isn't available
+				# estimate mix temperature & sidestream flow
+				$tx = $td;
+				for (my $j = 5; $j > 0; --$j) {
+					&zcalc($pd, $tx);
+					$v = $Z * $r * $tx / ($pd * 144.);
+					$f = sprintf("%0.1f", $qid[$i] / $v);
+					$fex = $f - $fpr;
+					$tx = ($td * $fpr + $t0d[$i] * $fex) / $f;
+				}
+			}
+			&zcalc($pd, $tx);
+			&volume(3 * $sections + 2 + $i + $comp_offset, 0., $pd / 0.98, $pd, $t0d[$i], $fex); # sidestream source
+			&volume(3 * $i + 1 + $comp_offset, $ivol[$i], $pd, $pd, $td, $f, $fex); # sideload volume
+			($pd, $td) = &compressor(3 * $i + 2 + $comp_offset, $hdd[$i], $wkd[$i], $brgl[$i], $pd, $tx, $f, $qisg[$i], $qist[$i], $sfp[$i], $sft[$i]); # compressor section
+			&zcalc($pd, $td);
+			&volume(3 * $i + 3 + $comp_offset, 0., $pd, $pd, $td, $f); # placeholder
+		}
+		$td = &cooler(3 * $sections + 1 + $comp_offset, $t0, $pd, $td, $f); # discharge cooler (mandatory for sideload machines)
+		&zcalc($pd, $t0);
+		&volume(3 * $sections + 2 + $comp_offset, $dvol, $pd, $pd * 0.98, $t0, $f); # discharge volume
+		for ($i = 0; $i < $sections; ++$i) {
+			$n = $i + 1 + $valve_offset;
+			print JOB " VCV($n) = $ascv[$i]\n";
+			print JOB " VC1($n) = $asc1[$i]\n";
+			$n = $i + 1 + $control_offset;
+			print JOB " icont($n) = 7\n";
+		}
+		$n = $sections + $system_offset;
+		print JOB " PP($n) = $pcvd\n";
+		$n = 1 + $comp_offset;
+		print JOB " PI($n) = $p0d[0]\n";
+		print JOB " TI($n) = $t0d[0]\n";
+		print JOB " CCV($n) = $thcv[0]\n";
+		print JOB " CC1($n) = $thc1[0]\n";
+		$n = $sections + 1 + $control_offset;
+		print JOB " popen($n) = 1.\n";
+		#print JOB " pareac($n) = 1.\n";
+		for ($i = 1; $i < $sections; ++$i) {
+			$n = $sections + $i + 1 + $control_offset;
+			print JOB " popen($n) = 1.\n";
+			#print JOB " pareac($n) = 1.\n";
+			$n = 3 * $sections + 2 + $i + $comp_offset;
+			print JOB " CCV($n) = $thcv[$i]\n";
+			print JOB " CC1($n) = $thc1[$i]\n";
+		}
+		$n = 4 * $sections + 2 + $comp_offset;
+		print JOB " RPMD($n) = $rpmm\n";
+		print JOB " GHPD($n) = " . ($mflp || 100000) . "\n";
+		print JOB " ICONFG($n) = 16\n";
+	}
+
+	$title = sprintf("%66s", $title);
+	print JOB " RUNTTL = '$title'\n";
+	if ($config != 3) {
+		my $ncont = 2 * $sections;
+		print JOB " ncont = $ncont\n";
+		print JOB " ccv(1) = $thcv[0]\n";
+		print JOB " cc1(1) = $thc1[0]\n";
+		for (my $i = 1; $i <= $ncont; ++$i) {
+			print JOB " icont($i) = 7\n";
+			print JOB " qdes($i) = 1.0\n";
+			print JOB " diffd($i) = 1.00\n";
+			print JOB " smr($i) = 1.00\n";
+			print JOB " ratio($i) = 1.000\n";
+			print JOB " clim($i) = 0.000\n";
+			print JOB " bias($i) = 0.000\n";
+			print JOB " tauv($i) = 0.000\n";
+			print JOB " rangl($i) = 0.000\n";
+			print JOB " rangh($i) = 1.00\n";
+			print JOB " setp($i) = 0.10\n";
+			print JOB " prop($i) = 10.00\n";
+			print JOB " rest($i) = 1.000\n";
+			print JOB " dert($i) = 0.000\n";
+			print JOB " popen($i) = 0.000\n";
+			print JOB " ctid($i) = 1.00\n";
+			print JOB " cpdd($i) = 1.000\n";
+			print JOB " cpid($i) = 1.000\n";
+			print JOB " ctdd($i) = 1.00\n";
+		}
+		for (my $i = $sections + 1; $i <= $ncont; ++$i) {
+			print JOB " popen($i) = 1.\n";
+			print JOB " icont($i) = 13\n";
+		}
+		my $n = 5 * $sections;
+		print JOB " wgd(1...$n) = $mw\n";
+		print JOB " dk(1...$n) = $K\n";
+		print JOB " zid(1...$n) = $Z\n";
+		print JOB " zdd(1...$n) = $Z\n";
+		print JOB " wg(1...$n) = $mw\n";
+		print JOB " xk(1...$n) = $K\n";
+		print JOB " zi(1...$n) = $Z\n";
+		print JOB " zd(1...$n) = $Z\n";
+		print JOB " vk(1...$valves) = $K\n";
+		print JOB " pc(1...$n) = $pc\n" if $pc;
+		print JOB " ct(1...$n) = $ct\n" if $ct;
+	} else {
+		my $i;
+
+		$n = $sections + $control_offset;
+		for ($i = $sections + 1; $i <= 2 * $sections; ++$i) {
+			$n = $i + $control_offset;
+			print JOB " ICONT($n) = 13\n";
+		}
+		$n = 4 * $sections + ($i = 1 + $comp_offset);
+		print JOB " WGD($i...$n) = $mw\n";
+		print JOB " DK($i...$n) = $K\n";
+		print JOB " ZID($i...$n) = $Z\n";
+		print JOB " ZDD($i...$n) = $Z\n";
+		print JOB " WG($i...$n) = $mw\n";
+		print JOB " XK($i...$n) = $K\n";
+		print JOB " ZI($i...$n) = $Z\n";
+		print JOB " ZD($i...$n) = $Z\n";
+		print JOB " PC($i...$n) = $pc\n";
+		print JOB " CT($i...$n) = $ct\n";
+		++$n;
+		print JOB " npart = $n\n";
+		print JOB " ishaft(1...$n) = 1\n";
+		print JOB " cciner(1...$n) = 0\n";
+		$n = $sections - 1 + ($i = 1 + $valve_offset);
+		print JOB " VK($i...$n) = $K\n";
+		for ($i = 1; $i <= $sections; ++$i) {
+			my ($inco, $nco);
+			$n = $i + $system_offset;
+			$inco = ($nco = 3 * $i + 1 + $comp_offset) - 2;
+			if ($i == 1) {
+				--$inco;
+			} elsif ($i == $sections) {
+				++$nco;
+			}
+			print JOB " inco($n) = $inco\n";
+			print JOB " nco($n) = $nco\n";
+			print JOB " nit($n) = $nco\n";
+			print JOB " jcon($n) = 6\n";
+			$n = $i + $control_offset;
+			print JOB " icont($n) = 7\n";
+			print JOB " qdes($n) = 1.0\n";
+			print JOB " diffd($n) = 1.00\n";
+			print JOB " smr($n) = 1.00\n";
+			print JOB " ratio($n) = 1.000\n";
+			print JOB " clim($n) = 0.000\n";
+			print JOB " bias($n) = 0.000\n";
+			print JOB " tauv($n) = 0.000\n";
+			print JOB " rangl($n) = 0.000\n";
+			print JOB " rangh($n) = 1.00\n";
+			print JOB " setp($n) = 0.10\n";
+			print JOB " prop($n) = 10.00\n";
+			print JOB " rest($n) = 1.000\n";
+			print JOB " dert($n) = 0.000\n";
+			print JOB " popen($n) = 0.000\n";
+			print JOB " ctid($n) = 1.00\n";
+			print JOB " cpdd($n) = 1.000\n";
+			print JOB " cpid($n) = 1.000\n";
+			print JOB " ctdd($n) = 1.00\n";
+		}
+		$n = 1 + $system_offset;
+		print JOB " jcon($n) = 5\n";
+		$n = $sections + $system_offset;
+		print JOB " jcon($n) = 7\n";
+		$n = 2 * $sections + $control_offset;
+		print JOB " ncont = $n\n";
+	}
+	print JOB " &END\n";
+	for ($section = 0; $section < $sections; ++$section) {
+		print JOB " $qid[$section] $rpmd $hdd[$section] $wkd[$section]\n"; # write design point
+
+		if ($detailed) {
+			my ($i);
+
+			print JOB " $nspdline[$section]\n";
+			for ($i = 0; $i < $nspdline[$section]; ++$i) {
+				print JOB " $mspeed[$section][$i]\n";
+				print JOB " $npts[$section][$i]\n";
+				&dump_details(\*JOB, "", @{$qi[$section][$i]});
+				&dump_details(\*JOB, "", @{$hd[$section][$i]});
+				&dump_details(\*JOB, "", @{$wk[$section][$i]});
+			}
+		} else {
+			my (@q, @h, @w, @qlist, @hlist, @wlist, @qnlist, $mapcomment, @mapcomment);
+			my (
+				$m, $q0min, $q0max, $smin, $smax, $q0, $h0, $k0, $k, $slope, $a, $b,
+				$c, $d, $del, $qmax, $i, $q, $h, $w, $qp, $pr0, $tr0, $pr1, $tr1, $n,
+				@hx, @history, $t, $p, $key,
+			);
+			print JOB "1\n"; # just one speed line
+
+			$key = "$qisg[$section],$qid[$section],$qist[$section],$hdsg[$section],$hdd[$section],$hdst[$section],$wksg[$section],$wkd[$section],$wkst[$section]";
+			if ($key eq $map[$section][0]) {
+				@qlist = @{$map[$section][1]};
+				@hlist = @{$map[$section][2]};
+				@wlist = @{$map[$section][3]};
+				$n = @qlist;
+			} else {
+				@q = ($qisg[$section] / $qid[$section], 1., $qist[$section] / $qid[$section]);
+				@h = ($hdsg[$section] / $hdd[$section], 1., $hdst[$section] / $hdd[$section]);
+				@w = ($wksg[$section] / $wkd[$section], 1., $wkst[$section] / $wkd[$section]);
+
+				$q0 = 1.1 * $q[2];
+				$q0min = $q[2];
+				$q0max = 10.0 * $q0min;
+				$smin = $smax = 0.;
+				my @best = ();
+
+				if ($config == 3) {
+					$t = $tmd[$section];
+					$p = $psd[$section];
+				} else {
+					$t = $t0d[$section];
+					$p = $p0d[$section];
+				}
+				&zcalc($p, $t) if $pc && $ct;
+				($pr0, $tr0) = &cencom($hdsg[$section], $wksg[$section], $K, $Z, $r, $t, $sfp[$section], $sft[$section]); # calculate pressure ratio at surge
+
+				# find coefficients for w = b * q**2 + c * q + d;
+				($b, $c, $d) = &solve(3, $q[0] * $q[0], $q[0], 1., $w[0],
+										 $q[1] * $q[1], $q[1], 1., $w[1],
+										 $q[2] * $q[2], $q[2], 1., $w[2]);
+				if (2. * $b * $q[0] + $c < 0.) {
+					$a = 0.; # work decreases with increasing flow at surge: OK
+				} else {
+					($a, $b, $c, $d) = &solve(4, $q[0] * $q[0] * $q[0], $q[0] * $q[0], $q[0], 1., $w[0],
+												 $q[1] * $q[1] * $q[1], $q[1] * $q[1], $q[1], 1., $w[1],
+												 $q[2] * $q[2] * $q[2], $q[2] * $q[2], $q[2], 1., $w[2],
+												 3. * $q[0] * $q[0], 2. * $q[0], 1., 0., 0.);
+					if (6. * $a * $q[0] + 2. * $b > 0.) {
+						$a = $section + 1;
+						print "Can't fit the work curve: check your input\n";
+						printf "Section %d input:\n", $section + 1;
+						print "    Design point:\n";
+						print "        Inlet flow: $qid[$section] CFM\n";
+						print "        Head:       $hdd[$section] ft-lb/lbm\n";
+						print "        Efficiency: $efd[$section]\n";
+						print "        Work:       $wkd[$section] ft-lb/lbm\n";
+						print "    Stonewall point:\n";
+						print "        Inlet flow: $qist[$section] CFM\n";
+						print "        Head:       $hdst[$section] ft-lb/lbm\n";
+						print "        Efficiency: $efst[$section]\n";
+						print "        Work:       $wkst[$section] ft-lb/lbm\n";
+						print "    Surge point:\n";
+						print "        Inlet flow: $qisg[$section] CFM\n";
+						print "        Head:       $hdsg[$section] ft-lb/lbm\n";
+						print "        Efficiency: $efsg[$section]\n";
+						print "        Work:       $wksg[$section] ft-lb/lbm\n";
+						if (! &yesno("Is the above input correct? ")) {
+							print "\nEntering selective input mode for corrections.\n";
+							$selective_mode = 1;
+							close JOB;
+							redo RUN;
+						} else {
+							print "A detailed map must be used for this equipment string\n";
+							die "Failure to fit the work curve: stopped";
+						}
+					}
+				}
+
+				$h = ($qid[$section] - $qisg[$section]) / ($qist[$section] - $qisg[$section]) *
+					($hdst[$section] - $hdsg[$section]) + $hdsg[$section];
+				if ($h >= $hdd[$section]) {
+					printf "Section %d input:\n", $section + 1;
+					print "    Design point:\n";
+					print "        Inlet flow: $qid[$section] CFM\n";
+					print "        Head:       $hdd[$section] ft-lb/lbm\n";
+					print "        Efficiency: $efd[$section]\n";
+					print "        Work:       $wkd[$section] ft-lb/lbm\n";
+					print "    Stonewall point:\n";
+					print "        Inlet flow: $qist[$section] CFM\n";
+					print "        Head:       $hdst[$section] ft-lb/lbm\n";
+					print "        Efficiency: $efst[$section]\n";
+					print "        Work:       $wkst[$section] ft-lb/lbm\n";
+					print "    Surge point:\n";
+					print "        Inlet flow: $qisg[$section] CFM\n";
+					print "        Head:       $hdsg[$section] ft-lb/lbm\n";
+					print "        Efficiency: $efsg[$section]\n";
+					print "        Work:       $wksg[$section] ft-lb/lbm\n";
+					if (! &yesno("Is the above input correct? ")) {
+						print "\nEntering selective input mode for corrections.\n";
+						$selective_mode = 1;
+						close JOB;
+						redo RUN;
+					} else {
+						print "A detailed map must be used for this equipment string\n";
+						die "Failure to fit the work curve: stopped";
+					}
+				}
+				for ($n = 32; $n > 0; --$n) {
+					# find coefficients (h0, k, q0, m) for h = h0 + k / (q - q0) + m * q;
+					($m, $h0, $k) = &solve(3,	$q[0], 1., 1. / ($q[0] - $q0), $h[0],
+												$q[1], 1., 1. / ($q[1] - $q0), $h[1],
+												$q[2], 1., 1. / ($q[2] - $q0), $h[2]);
+
+
+					$q = $q[0] - 0.001;
+					$h = ($h0 + $k / ($q - $q0) + $m * $q) * $hdd[$section];
+					$w = ((($a * $q + $b) * $q + $c) * $q + $d) * $wkd[$section];
+					($pr1, $tr1) = &cencom($h, $w, $K, $Z, $r, $t, $sfp[$section], $sft[$section]); # calculate pressure ratio at surge less .1% of design flow
+
+					$slope = $pr0 - $pr1;
+					if (@best == 0 || abs($slope) < $best[0]) {
+						@best = (abs($slope), $q0);
+					}
+					if ($debug & 1) {
+						print "$q0 $q0min $q0max $m $h0 $k $slope\n";
+					} else {
+						push @history, "$q0 $q0min $q0max $m $h0 $k $slope\n";
+					}
+					last if abs($slope) < 5e-9;
+					if ($slope < 0.) {
+						$q0min = $q0;
+						$smin = $slope;
+						if ($smax) {
+							if (($q0 = ($smax * $q0min - $smin * $q0max) / ($smax - $smin)) == $q0min) {
+								$q0 = 0.25 * ($q0min + $q0min + $q0min + $q0max);
+							}
+						} elsif ($q0max) {
+							$q0 = ($q0min + $q0max) * 0.5;
+						} elsif ($q0 == 0.) {
+							$q0 = 1.;
+						} else {
+							$q0 *= 2.;
+						}
+					} else {
+						$q0max = $q0;
+						$smax = $slope;
+						if ($smin) {
+							if (($q0 = ($smax * $q0min - $smin * $q0max) / ($smax - $smin)) == $q0max) {
+								$q0 = 0.25 * ($q0min + $q0max + $q0max + $q0max);
+							}
+						} elsif ($q0min) {
+							$q0 = ($q0min + $q0max) * 0.5;
+						} elsif ($q0 == 0.) {
+							$q0 = -1.;
+						} else {
+							$q0 *= 2.;
+						}
+					}
+				}
+				if ($n <= 0) {
+					print @history unless $debug & 1;
+					($slope, $q0) = @best;
+					print "Failed to converge on q0\n";
+					printf "Section %d input:\n", $section + 1;
+					print "    Design point:\n";
+					print "        Inlet flow: $qid[$section] CFM\n";
+					print "        Head:       $hdd[$section] ft-lb/lbm\n";
+					print "        Efficiency: $efd[$section]\n";
+					print "        Work:       $wkd[$section] ft-lb/lbm\n";
+					print "    Stonewall point:\n";
+					print "        Inlet flow: $qist[$section] CFM\n";
+					print "        Head:       $hdst[$section] ft-lb/lbm\n";
+					print "        Efficiency: $efst[$section]\n";
+					print "        Work:       $wkst[$section] ft-lb/lbm\n";
+					print "    Surge point:\n";
+					print "        Inlet flow: $qisg[$section] CFM\n";
+					print "        Head:       $hdsg[$section] ft-lb/lbm\n";
+					print "        Efficiency: $efsg[$section]\n";
+					print "        Work:       $wksg[$section] ft-lb/lbm\n";
+					if (! &yesno("Is the above input correct? ")) {
+						print "\nEntering selective input mode for corrections.\n";
+						$selective_mode = 1;
+						close JOB;
+						redo RUN;
+					}
+					printf "Section %d calculations:\n", $section + 1;
+					print "    Pressure ratio at surge less 0.1%: $pr1\n";
+					print "    Pressure ratio at surge:           $pr0\n";
+					if (! &yesno("Are the above calculations acceptable? ")) {
+						print "A detailed map must be used for this equipment string\n";
+						die "Failure to converge on q0: stopped";
+					}
+				}
+				if ($user == 5581 && ! ($debug & 256)) {
+					print "DBG: $q0 $slope $q0min $q0max\n" if ! ($debug & 1);
+					print "DBG: h = $h0 + $k / (q - $q0) + $m * q\n";
+					print "DBG: w = $a * q**3 + $b * q**2 + $c * q + $d\n";
+					print "DBG: q @q\n";
+					print "DBG: h @h\n";
+					print "DBG: w @w\n";
+				}
+
+				if ($debug & 2) {
+					my ($qr, $dev, $eff);
+
+					print "\nQ (norm)       Hd (norm)      Wk (norm)      Hdc (norm)     Wkc (norm)\n";
+					for ($i = 0; $i < 3; ++$i) {
+						$q = $q[$i];
+						$h = $h0 + $k / ($q - $q0) + $m * $q;
+						$w = (($a * $q + $b) * $q + $c) * $q + $d;
+						printf "%14.7g %14.7g %14.7g %14.7g %14.7g\n", $q, $h[$i], $w[$i], $h, $w;
+					}
+					foreach my $idev ("-10.", "-0.1", "0.0", "0.1", "10.") {
+						$qr = 1. + 0.01 * ($dev = $idev);
+						$q = $q[0] * $qr;
+						$h = sprintf("%8.1f", ($h0 + $k / ($q - $q0) + $m * $q) * $hdd[$section]);
+						$w = sprintf("%8.1f", ((($a * $q + $b) * $q + $c) * $q + $d) * $wkd[$section]);
+						$q = sprintf("%8.1f", $q * $qid[$section]);
+						($pr0, $tr0, $eff) = &cencom($h, $w, $K, $Z, $r, $t, $sfp[$section], $sft[$section]);
+						$eff = sprintf("%8.5f", $eff);
+						$pr0 = sprintf("%8.5f", $pr0);
+						if ($dev == 0.) {
+							$dev = "       ";
+						} else {
+							if ($dev < 0) {
+								$dev =~ s/-/ - /;
+							} else {
+								$dev =~ s/^/ + /;
+							}
+							$dev .= "%";
+						}
+						print "Surge$dev: $q, $h, $w, $eff, $pr0\n";
+					}
+				}
+
+				# 0 = $h0 + $k / ($q - $q0) + $m * $q
+				# 0 = $h0 * ($q - $q0) + $k + $m * $q * ($q - $q0)
+				# 0 = $h0 * $q - $h0 * $q0 + $k + $m * $q * $q - $m * $q * $q0;
+				# $m * $q * $q + ($h0 - $m * $q0) * $q + $k - $h0 * $q0 = 0
+				if ($m != 0.) {
+					my ($qa, $qb, $qc, $qd);
+
+					$qa = $m;
+					$qb = $h0 - $m * $q0;
+					$qc = $k - $h0 * $q0;
+					$qd = $qb * $qb - 4. * $qa * $qc;
+					$qd = 0. if $qd < 0;
+					$qmax = (-$qb + sqrt($qd)) / (2. * $qa);
+					$qmax = 0.999999 * $q0 if $qmax >= $q0;
+				} else {
+					$qmax = $q0 - $k / $h0;
+				}
+
+				@qnlist = ();
+				@mapcomment = ();
+
+				if ($debug & 64) {
+					for ($i = 0; $i < 5; ++$i) { # add 5 points left of surge
+						push @qnlist, 0.2 * $i * $q[0];
+						push @mapcomment, sprintf("%d%% of surge flow", $i * 20);
+					}
+				}
+
+				$q = $q[0];
+				$del = 0.05 * ($q[2] - $q);
+				push @qnlist, $q;
+				push @mapcomment, "surge point";
+
+$qmax = $q[2];
+
+				while ($q < $qmax) { # now add points from surge to zero head
+					$qp = $q;
+					$q += $del;
+					$mapcomment = "";
+					if ($qp < $q[1]) {
+						if ($q >= $q[1]) {
+							$q = $q[1];
+							$mapcomment = "design point";
+						}
+					} elsif ($qp < $q[2]) {
+						if ($q >= $q[2]) {
+							$q = $q[2];
+							$mapcomment = "stonewall selection limit";
+							#$del = 0.1 * ($qmax - $q[2]);
+						}
+					} elsif ($qp < $qmax && $q > $qmax) {
+						$q = $qmax;
+					} elsif ($q > $q0) {
+						$q = 0.5 * ($qmax + $q0);
+						last if $qp >= $q;
+					}
+					push @qnlist, $q;
+					push @mapcomment, $mapcomment;
+				}
+
+				@qlist = @hlist = @wlist = ();
+	 
+				my $pq = -1;
+				foreach $q (@qnlist) { # create flow, head, and work in engineering units
+					next if $q - $pq < 1e-7;
+					$h = $h0 + $k / ($q - $q0) + $m * $q;
+					$w = (($a * $q + $b) * $q + $c) * $q + $d;
+					push @qlist, sprintf("%0.1f", $q * $qid[$section]);
+					push @hlist, sprintf("%0.1f", $h * $hdd[$section]);
+					push @wlist, sprintf("%0.1f", $w * $wkd[$section]);
+					printf "%8.1f %8.1f %8.1f\n", $qlist[$#qlist],  $hlist[$#hlist],  $wlist[$#wlist] if $debug & 4;
+					$pq = $q;
+				}
+
+				if ($h > 0.) {
+					my @x = (0.02, 0.04, 0.05, 0.06);
+					my @y = (0.85, 0.5, 0., -10.);
+
+					$i = $#qlist;
+					my $slope = (($hlist[$i-1] - $hlist[$i]) * $qid[$section]) / (($qlist[$i-1] - $qlist[$i]) * $hdd[$section]);
+					my $r = ($slope >= 0.9 * -.15 / .02) ? 1. : (0.9 * -.15 / .02 / $slope);
+					for ($i = 0; $i < @x; ++$i) {
+						$q = $q[2] * ($x[$i] * $r + 1.);
+						$h = $h[2] * $y[$i];
+						$w = (($a * $q + $b) * $q + $c) * $q + $d;
+						push @qlist, sprintf("%0.1f", $q * $qid[$section]);
+						push @hlist, sprintf("%0.1f", $h * $hdd[$section]);
+						push @wlist, sprintf("%0.1f", $w * $wkd[$section]);
+						printf "%8.1f %8.1f %8.1f\n", $qlist[$#qlist],  $hlist[$#hlist],  $wlist[$#wlist] if $debug & 4;
+					}
+				}
+
+				if (! ($debug & 64)) { # create zero flow point at 10% more head than surge, 10% less efficiency
+					unshift @qlist, 0.;
+					unshift @hlist, sprintf("%0.1f", 1.1 * $hlist[0]);
+					unshift @wlist, sprintf("%0.1f", 1.1 / 0.9 * $wlist[0]);
+					unshift @mapcomment, "Zero Flow";
+				}
+				$n = @qlist;
+				if (open MAP, ">$dir/perf-map$section.csv") {
+					my $eff;
+
+					printf MAP "Performance map for compressor %d\n", $section + 1;
+					print MAP "Qi(ICFM),Hd(ft-lb),Wk(ft-lb),Eff,Comment\n";
+					for ($i = 0; $i < $n; ++$i) {
+						$eff = sprintf("%0.4f", $hlist[$i] / $wlist[$i]);
+						print MAP "$qlist[$i],$hlist[$i],$wlist[$i],$eff,$mapcomment[$i]\n";
+					}
+					close MAP;
+				}
+				$map[$section][0] = $key;
+				$map[$section][1] = [@qlist];
+				$map[$section][2] = [@hlist];
+				$map[$section][3] = [@wlist];
+			}
+
+			print JOB " $rpmd\n"; # design speed again
+			print JOB " $n\n"; # number of points on speed line
+			&dump_details(\*JOB, "", @qlist);
+			print "\n";
+			&dump_details(\*JOB, "", @hlist);
+			print "\n";
+			&dump_details(\*JOB, "", @wlist);
+		}
+		print JOB " /\n";
+	}
+
+	$n = $rpmc * 0.01; # start at 1% of design speed since EDSCAN can't deal with speed = 0
+	print JOB " 2 1. $n $n 0 1 0\n";
+	print JOB " &NAMEL\n";
+	$n = 1 + $comp_offset;
+	print JOB " PI($n) = $p0\n";
+	my $i = 1 + $system_offset;
+	$n = $sections + $system_offset;
+	print JOB " PP($i...$n) = $p0\n";
+	if ($config == 3) {
+		$i = 1 + $comp_offset;
+		print JOB " FEX($i) = 0.000001\n";
+		print JOB " DH($i) = -$t0\n";
+		++$i;
+		$n = 4 * $sections + $comp_offset;
+		print JOB " FEX($i...$n) = 0\n";
+		for ($i = 1; $i < $sections; ++$i) {
+			$n = 3 * $sections + 2 + $comp_offset + $i;
+			print JOB " DH($n) = -$t0\n";
+		}
+	}
+	print JOB " &END\n";
+	$n = $rpmc * 0.01; # start at 1% of design speed since EDSCAN can't deal with speed = 0
+	print JOB " 2 1. $n $n 0 1 0\n";
+	print JOB " &NAMEL\n";
+	$i = 1 + $control_offset;
+	$n = $sections + $control_offset;
+	print JOB " CLIM($i...$n) = -1.\n";
+	$i = 1 + $system_offset;
+	$n = $sections + $system_offset;
+	print JOB " PP($i...$n) = $p0\n";
+	print JOB " &END\n";
+	my $dtime = sprintf("%0.5f", $atime * 0.0002);
+	my $np = 1;
+	for ($i = 0; $i < $sections; ++$i) {
+		my $dtime2 = $ivol[$i] / $qid[$i] * 60. * 0.10;
+#		next if $dtime <= $np * $dtime2;
+#		NP: for (my $np1 = 1; ; $np1 *= 10) {
+#			foreach my $np2 (2, 4, 5, 10) {
+#				$np = $np1 * $np2;
+#				last NP if $dtime <= $np * $dtime2;
+#			}
+#		}
+#       replaced by code below to make sure that $np is always odd (to prevent hiding a 'chaotic' solution)
+		while ($dtime > $np * $dtime2) {
+			$np *= 5;
+		}
+	}
+	$dtime /= $np;
+	$np *= 25;
+	if ($debug & 128) {
+		$extend = 1;
+	} elsif (! $extend) {
+		$extend = &yesno("Do you want an extended run");
+	}
+	if ($extend) {
+		if (defined($rtime)) {
+			$extend = &promt1("Do you still want an extended run (y/n/c to change total run time)");
+			if ($extend eq 'n') {
+				$extend = 0;
+			} elsif ($extend >= $atime) {
+				$rtime = $extend;
+			} elsif ($extend ne 'y') {
+				$rtime = undef;
+			}
+		}
+		if (! defined($rtime)) {
+			for (;;) {
+				$rtime = &promt1("Enter total run time");
+				last if $rtime >= $atime;
+			}
+		}
+	}
+	$runtime = int(($rtime || $atime) / ($np * $dtime) + 0.9999) * $dtime * $np;
+	print JOB " 1 $dtime $runtime 0. 0 $np 1\n";
+	print JOB " &NAMEL\n";
+	print JOB " &END\n";
+
+	if ($config == 1) {
+		@plotreq = (
+			"MM06SPMM06TQ", ["MM06TQTorque"],
+			"MM01T MM03PIMM03PD", ["MM03PISuction", "MM03PDDischarge"],
+			"MM06SPMM03SM", [],
+			"MM01T MM06SP", [],
+		);
+		%{$plotcode[0]} = ('MM06SP' => 'speed', 'MM06TQ' => 'mtorque');
+		%{$plotcode[1]} = ('MM01T' => 'time', 'MM03PI' => '$psuction[0]',
+			'MM03PD' => '$pdischarge[0]');
+		%{$plotcode[2]} = ('MM06SP' => 'check1', 'MM03SM' => '$surge_margin[0]');
+		%{$plotcode[3]} = ('MM01T' => 'check1', 'MM06SP' => 'check2');
+	} elsif ($config == 2) {
+		if ($sections == 2) {
+			@plotreq = (
+				"MM11SPMM11TQMM03TQMM08TQ", ["MM11TQTotal", "MM03TQLP section", "MM08TQHP section"],
+				"MM01T MM03PIMM03PDMM08PIMM08PD", ["MM03PILP suction", "MM03PDLP discharge", "MM08PIHP suction", "MM08PDHP discharge"],
+				"MM11SPMM03SMMM08SM", ["MM03SMLP section", "MM08SMHP section"],
+				"MM01T MM11SP", [],
+			);
+			%{$plotcode[0]} = ('MM11SP' => 'speed', 'MM11TQ' => 'mtorque',
+				'MM03TQ' => '$ctorque[0]', 'MM08TQ' => '$ctorque[1]');
+			%{$plotcode[1]} = ('MM01T' => 'time', 'MM03PI' => '$psuction[0]',
+				'MM03PD' => '$pdischarge[0]', 'MM08PI' => '$psuction[1]',
+				'MM08PD' => '$pdischarge[1]');
+			%{$plotcode[2]} = ('MM11SP' => 'check1', 'MM03SM' => '$surge_margin[0]',
+				'MM08SM' => '$surge_margin[1]');
+			%{$plotcode[3]} = ('MM01T' => 'check1', 'MM11SP' => 'check2');
+		} else {
+			my ($temp, @temp, $i, $j, $k, $key);
+			my $motor = 5 * $sections + 1;
+			my $speed = "MM${motor}SP";
+
+			$temp = "${speed}MM${motor}TQ";
+			@temp = ("MM${motor}TQTotal");
+			$plotcode[0]{$speed} = 'speed';
+			$plotcode[0]{"MM${motor}TQ"} = "mtorque";
+			for ($i = 0, $j = 3; $i < $sections; ++$i, $j += 5) {
+				$k = $i + 1;
+				$key = sprintf("MM%02dTQ", $j);
+				$temp .= $key;
+				push @temp, "${key}Section $k";
+				$plotcode[0]{$key} = '$ctorque' . "[$i]";
+			}
+			@plotreq = ($temp, [@temp]);
+			$temp = "MM01T ";
+			@temp = ();
+			$plotcode[1]{"MM01T"} = 'time';
+			for ($i = 0, $j = 3; $i < $sections; ++$i, $j += 5) {
+				$k = $i + 1;
+				$key = sprintf("MM%02dPI", $j);
+				$temp .= $key;
+				push @temp, "${key}Section $k suction";
+				$plotcode[1]{$key} = '$psuction' . "[$i]";
+				$key = sprintf("MM%02dPD", $j);
+				$temp .= $key;
+				push @temp, "${key}Section $k discharge";
+				$plotcode[1]{$key} = '$pdischarge' . "[$i]";
+			}
+			push @plotreq, $temp, [@temp];
+			$temp = $speed;
+			@temp = ();
+			$plotcode[2]{$speed} = 'check1';
+			for ($i = 0, $j = 3; $i < $sections; ++$i, $j += 5) {
+				$k = $i + 1;
+				$key = sprintf("MM%02dSM", $j);
+				$temp .= $key;
+				push @temp, "${key}Section $k";
+				$plotcode[2]{$key} = '$surge_margin' . "[$i]";
+			}
+			push @plotreq, $temp, [@temp];
+			push @plotreq, "MM01T $speed", [];
+			%{$plotcode[3]} = ('MM01T' => 'check1', $speed => 'check2');
+		}
+	} else {
+		my $motor = 4 * $sections + 2 + $comp_offset;
+		my ($sl, $comp);
+
+		@plotreq = (
+			"MM${motor}SPMM${motor}TQMM03TQ", ["MM${motor}TQTotal", "MM03TQSection 1"],
+			"MM01T MM03PI", ["MM03PISuction"],
+			"MM${motor}SPMM03SM", ["MM03SMSection 1"],
+			"MM01T MM${motor}SP", []
+		);
+		%{$plotcode[0]} = ("MM${motor}SP" => 'speed', "MM${motor}TQ" => 'mtorque',
+			"MM03TQ" => '$ctorque[0]');
+		%{$plotcode[1]} = ("MM01T" => 'time', "MM03PI" => '$psuction[0]');
+		%{$plotcode[2]} = ("MM${motor}SP" => 'check1', "MM03SM" => '$surge_margin[0]');
+		%{$plotcode[3]} = ("MM01T" => 'check1', "MM${motor}SP" => 'check2');
+		for ($sl = 1; $sl < $sections; ++$sl) {
+			$comp = sprintf("%02d", 3 * $sl + 2);
+			$plotreq[0] .= "MM${comp}TQ";
+			my $section = $sl + 1;
+			push @{$plotreq[1]}, "MM${comp}TQSection $section";
+			$plotcode[0]{"MM${comp}TQ"} = '$ctorque' . "[$sl]";
+			$plotreq[2] .= "MM${comp}PI";
+			push @{$plotreq[3]}, "MM${comp}PISL $sl";
+			$plotcode[1]{"MM${comp}PI"} = '$psuction' . "[$sl]";
+			$plotreq[4] .= "MM${comp}SM";
+			push @{$plotreq[5]}, "MM${comp}SMSection $section";
+			$plotcode[2]{"MM${comp}SM"} = '$surge_margin' . "[$sl]";
+		}
+		$plotreq[2] .= "MM${comp}PD";
+		push @{$plotreq[3]}, "MM${comp}PDDischarge";
+		$sl = $sections - 1;
+		$plotcode[1]{"MM${comp}PD"} = '$pdischarge' . "[$sl]";
+	}
+	my @plottitles = ("COMPRESSOR TORQUE VS. SPEED", "PRESSURE VS. TIME", "SURGE MARGIN VS. SPEED", "SPEED VS. TIME");
+	if (1 || $runtime > $atime + $np * $dtime) { # if extended time add torque vs. time and surge margin vs. time plots
+		($plotreq[8] = $plotreq[0]) =~ s/SP/T /;
+		$plotreq[9] = $plotreq[1];
+		($plottitles[4] = $plottitles[0]) =~ s/SPEED/TIME/;
+		($plotreq[10] = $plotreq[4]) =~ s/SP/T /;
+		$plotreq[11] = $plotreq[5];
+		($plottitles[5] = $plottitles[2]) =~ s/SPEED/TIME/;
+	}
+	print JOB "/* PLOT COMMANDS\n";
+	for (my $iplot = 0; $iplot < @plottitles; ++$iplot) {
+		print JOB "$plottitles[$iplot]\n";
+		my $tmp = $plotreq[2*$iplot];
+		if (length($tmp) <= 78) {
+			print JOB "20$tmp\n";
+		} else {
+			print JOB ('20' . substr($tmp, 0, 78) . "\n");
+			print JOB ('20' . substr($tmp, 0, 6) . substr($tmp, 78) . "\n");
+		}
+		foreach my $item (@{$plotreq[2*$iplot+1]}) {
+			print JOB "L $item\n";
+		}
+		print JOB "00\n";
+	}
+	close JOB;
+
+	if ($ENV{"JIJ-EDIT"}) {
+		system $ENV{"JIJ-EDIT"} . " $dir/startup </dev/tty";
+	} elsif (($debug & 32)) {
+		system "vi $dir/startup </dev/tty";
+	}
+	last if $id !~ /^sample/i && ($user == 5581 || $user == 13814 || $user == 14888) && ! ($debug & 256) && $run == 0 && &yesno("Do you just want to build the model");
+
+	unlink "$dir/startup.csv.z" if -f "$dir/startup.csv.z";
+	$start_time = $now = time;
+	$user_name = `whoami`;
+	chomp $user_name;
+
+	my $compilehost = $server;
+	my $runhost = $server;
+
+	system "echo y | /home/edscan/RUN $dir startup $compilehost $runhost immediately";
+
+	sleep(5);
+
+	$n = 0;
+	print "Working  ";
+	my @spin = ('-', '\\', '|', '/');
+	my ($current, $prev, $process, $gone);
+	$prev = "";
+	while (! -f "$dir/startup.csv.z" &&
+			(-f "$dir/running" || -f "$dir/DATA" || -f "$dir/PLDATA")) {
+		select(undef, undef, undef, 0.333); # sleep for 1/3 second
+		print "\b$spin[++$n & 3]";
+		if ($n % 3 == 0) {
+			if (open RUNNING, "$dir/running") {
+				$current = <RUNNING>;
+				close RUNNING;
+				next unless $current;
+				($process = $current) =~ s/ on .*//;
+				$process =~ s/^Process *//;
+				$now = time if $current ne $prev;
+				$prev = $current;
+				if ($current =~ m/TIME =/) {
+					$current =~ s/.*TIME = *//;
+					$current =~ s/ *\).*$//;
+					$current /= $runtime;
+					$current *= 99.9;
+					printf "%6.2f%%\b\b\b\b\b\b\b", $current;
+				}
+			}
+			last if $process =~ /Plotting on /;
+			if ($process =~ /^[0-9]+$/) {
+				chomp $process;
+				if (-d "/proc/$process") {
+					$gone = 0;
+				} elsif ($gone) {
+					die "simulation failed: stopped";
+					last;
+				} else {
+					$gone = 1;
+				}
+			}
+		}
+	}
+	print "  ...  done\n";
+
+	@code = ();
+
+	while (-f "$dir/startup.csv" || -f "$dir/PLOT.csv") {
+		sleep(1);
+	}
+	$end_time = time;
+	if (open RESULTS, "gunzip -c $dir/startup.list.z | grep 'CPU TIME' |") {
+		while (<RESULTS>) {
+			chomp;
+			s/^ *//;
+			my @Fld = split(/ +/);
+			$cpu_used = $Fld[6] if $Fld[7] eq 'TOTAL)';
+		}
+		close RESULTS;
+		if (open LOG, ">>/home/cjc/elejij02/log.csv") {
+			$start_time = localtime($start_time);
+			$end_time = localtime($end_time);
+			printf LOG "\"%s\",\"%s\",\"%s\",\"%s\",%s,%d,%d,%s,%s\n",
+				$server, $start_time, $end_time, $user_name, $cpu_used,
+				$config, $sections, $runtime, $dtime;
+			close LOG;
+		}
+	}
+	system "gunzip $dir/startup.csv.z";
+	open RESULTS, "<$dir/startup.csv" or die "simulation failed: stopped";
+
+	my ($i, @scode, @keys, $j, $name, $cmd, @check1, @check2);
+
+	while (<RESULTS>) {
+		chomp;
+		if (/^[MC][MC][0-9][0-9][A-Z][A-Z],/ || /^[MC][MC][0-9][0-9]T,/) {
+			if (@code) {
+				@scode = sort @code;
+				for ($i = 0; $i < 4; ++$i) {
+					@keys = sort keys %{$plotcode[$i]};
+					if ("@scode" eq "@keys") {
+						for ($j = 0; $j < @code; ++$j) {
+							$cmd = "\@{$plotcode[$i]{$code[$j]}} = \@{\$save{$code[$j]}}";
+							eval "$cmd";
+						}
+						if ($i == 2) {
+							die "Inconsistent csv entries for surge margin: stopped" if "@speed" ne "@check1";
+						} elsif ($i == 3) {
+							die "Inconsistent csv entries for time: stopped" if "@time" ne "@check1";
+							die "Inconsistent csv entries for speed: stopped" if "@speed" ne "@check2";
+						}
+					}
+				}
+			}
+			@code = split(',');
+			$_ = <RESULTS>;
+			my @plot_label = split(',');
+			$n = 0;
+		} elsif (substr($_, 0, length($prefix)+1) ne $prefix . ' ' || ! / VS\. /) {
+			my (@Fld) = split(',');
+			if (@Fld > 1) {
+				my ($i);
+				for ($i = 0; $i < @Fld; ++$i) {
+					$save{$code[$i]}[$n] = $Fld[$i];
+				}
+				++$n;
+			}
+		}
+	}
+
+	close RESULTS;
+
+	if (@speed == 0) {
+		die "Simulation results missing: stopped";
+	}
+	if (@speed != @time) {
+		printf "%s/%s\n", scalar @speed, scalar @time;
+		die "Inconsistent simulation results: stopped";
+	}
+
+	$speed[0] = 0;
+	for ($section = 0; $section < $sections; ++$section) {
+		$surge_margin[$section][0] = 0;
+	}
+
+	my $flt;
+	if ($mflt) {
+		$flt = $mflt + 0.;
+	} else {
+		my (@tmp) = sort {$a <=> $b} @mtorque;
+		$flt = pop @tmp;
+	}
+	print CURVE "Run $run,\n";
+	$mtorque[0] = 0.1 * $flt;
+	my $target = 0.;
+	for (my $i = 0; $i < @mtorque; ++$i) {
+		$pcttrq[$i] = 100. * $mtorque[$i] / $flt;
+		$pctspd[$i] = 100. * $speed[$i] / $rpmm;
+		if ($pctspd[$i] >= $target) {
+			print CURVE "$pctspd[$i],$pcttrq[$i],\n";
+			$target += 5;
+		}
+	}
+
+	if ($config == 3) {
+		# for SL machine, each sidestream suction pressure is the previous section's discharge pressure
+		for (my $i = 1; $i < $sections; ++$i) {
+			@{$pdischarge[$i-1]} = @{$psuction[$i]};
+		}
+	}
+
+	&input_summary(\*STDOUT);
+	&output_summary(\*STDOUT);
+	&output_summary(\*REPORT);
+
+	unless ($debug & 16) { # clean up work directory
+		my ($file);
+
+		foreach $file (<$dir/*>) {
+			next if $file =~ /.plot/; # preserve plot file(s)
+			next if $file =~ /.csv/; # preserve csv files (maps and results)
+			next if $file eq "$dir/startup"; # preserve model input file
+			unlink $file;
+		}
+	}
+
+	++$run;
+	$dont_save = 1;
+	if (! -t STDIN) {
+		my ($ans);
+		for (;;) {
+			print "Do you wish to continue reading input from the file?";
+			$ans = <TTY>;
+			$ans =~ s/ *//;
+			last if $ans =~ /^[yn]/i;
+		}
+		if ($ans =~ /^n/) {
+			close STDIN;
+			open STDIN, "</dev/tty" or die "Can't reconnect to terminal:";
+		}
+	}
+	last unless &yesno("Another Run? ");
+	$dont_save = 0;
+	print $save "Y\n";
+	$selective_mode = 1;
+	print REPORT "\f";
+}
+
+close $save if $save;
+$save = undef;
+
+if ($save_prompt && &yesno("Do you wish to save your responses? ")) {
+	for (;;) {
+		my $name = &promt1("Enter new name for /tmp/$idx.save.$$");
+		if ($name =~ /\$/) {
+			my $name2 = eval($name);
+			$name = $name2 if $name2;
+		}
+		next if -f $name && ! &yesno("$name exists: OK to overwrite? ");
+		system("/bin/mv", "/tmp/$idx.save.$$", $name);
+		exit;
+	}
+	unlink "/tmp/$idx.save.$$" if -f "/tmp/$idx.save.$$";
+}
+
+sub volume {
+	my ($loc, $vol, $pi, $pd, $t, $flow, $fex) = @_;
+
+	print JOB "vol($loc) = $vol\n";
+	print JOB "pid($loc) = $pi\n";
+	print JOB "tid($loc) = $t\n";
+	print JOB "fid($loc) = $flow\n";
+	print JOB "pdd($loc) = $pd\n";
+	print JOB "tdd($loc) = $t\n";
+	print JOB "fdd($loc) = $flow\n";
+	print JOB "iconfg($loc) = 1\n";
+	print JOB "u($loc) = 1.\n";
+	print JOB "fex($loc) = $fex\n" if $fex;
+}
+
+sub cooler {
+	my ($loc, $tcw, $p, $t, $flow) = @_;
+
+	print JOB "tid($loc) = $t\n";
+	print JOB "fid($loc) = $flow\n";
+	print JOB "fdd($loc) = $flow\n";
+	print JOB "pdd($loc) = $p\n";
+	if ($tcw) { # it's a cooler
+		$pi = $p * 1.03;
+		print JOB "pid($loc) = $pi\n";
+		print JOB "tdd($loc) = $tcw\n";
+		print JOB "iconfg($loc) = 3\n";
+		print JOB "u($loc) = 0.\n";
+		return $tcw;
+	} else { # it's a dummy component
+		print JOB "pid($loc) = $p\n";
+		print JOB "tdd($loc) = $t\n";
+		print JOB "iconfg($loc) = 1\n";
+		print JOB "u($loc) = 1.\n";
+		return $t;
+	}
+}
+
+sub compressor {
+	my ($loc, $hdd, $wkd, $brgl, $p0, $t0, $flow, $qisg, $qist, $sfp, $sft) = @_;
+	my ($pd, $td, $ef, $rpmx);
+
+	print JOB "brgl($loc) = $brgl\n";
+	&zcalc($p0, $t0) if $pc && $ct;
+	($pd, $td) = &cencom($hdd, $wkd, $K, $Z, $r, $t0, $sfp, $sft);
+	$td *= $t0;
+	$pd *= $p0;
+	print JOB "pid($loc) = $p0\n";
+	print JOB "tid($loc) = $t0\n";
+	print JOB "fid($loc) = $flow\n";
+	#print JOB "pdd($loc) = $pd\n";
+	print JOB "pdd($loc) = 0\n"; # use the map value
+	#print JOB "tdd($loc) = $td\n";
+	print JOB "tdd($loc) = 0\n"; # use the map value
+	#print JOB "fdd($loc) = $flow\n";
+	print JOB "fid($loc) = 0\n"; # use the map value
+	print JOB "fdd($loc) = 0\n";
+	#print JOB "hdd($loc) = $hdd\n";
+	print JOB "hdd($loc) = 0\n"; # use the map value
+	#$ef = $hdd / $wkd;
+	#print JOB "efd($loc) = $ef\n";
+	print JOB "efd($loc) = 0\n"; # use the map value
+	$rpmx = $rpmd / $rpmh * $rpmm;
+	print JOB "rpmd($loc) = $rpmx\n";
+	print JOB "iconfg($loc) = 2\n";
+	print JOB "u($loc) = 1.\n";
+	print JOB "qsgd($loc) = $qisg\n"; # curve extends left of surge so surge flow MUST be specified
+	print JOB "qstd($loc) = $qist\n";
+	&zcalc($pd, $td) if $pc && $ct;
+	return ($pd, $td);
+}
+
+sub min {
+	my (@list) = @_;
+	my ($ans, $x);
+
+	$ans = shift @list;
+	while (@list) {
+		if (($x = shift @list) < $ans) {
+			$ans = $x;
+		}
+	}
+	return $ans;
+}
+
+sub ftn {
+	my ($code) = @_;
+	my ($prefix) = ' ';
+
+	while ($code) {
+		if (length($code) > 66 && index("$code!", '!') > 66) {
+			$line = substr($code, 0, 66);
+			$code = substr($code, 66);
+		} else {
+			$line = $code;
+			$code = "";
+		}
+		print JOB "     $prefix$line\n";
+		$prefix = '&';
+	}
+}
+
+sub sdlmodel {
+	my ($sections) = @_;
+	my $motor = 4 * $sections + 2 + $comp_offset;
+	my $cooler = 3 * $sections + 1 + $comp_offset;
+	my $final = $cooler + 1;
+	my ($i, $nc, $nv, $nstr, $comp1, $comp2, $ns, @compr);
+
+	&ftn("subroutine timvar");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	&ftn("real*8 curve(9)");
+	my $tmp = $atime * 0.02;
+	&ftn("data curve/4., 0., $tmp, $atime, 999999., 0.01, 0.02, 1., 1./");
+	&ftn("rpmd($motor) = univc(1441, curve, time) * $rpmc");
+	&ftn("rpm(1) = rpmd($motor)");
+	for ($i = 1; $i <= $sections; ++$i) {
+		$nc = $i + $control_offset;
+		&ftn("clim($nc) = -1.");
+		$nc = $sections + $i + $control_offset;
+		my $vo = $thopen[$i - 1];
+		&ftn("popen($nc) = $vo");
+		#&ftn("pareac($nc) = $vo");
+	}
+	$nc = 1 + $comp_offset;
+	&ftn("fex($nc) = 0.");
+	$ns = $section + $system_offset;
+	&ftn("pp($ns) = $pcvd");
+	&ftn("fc($cooler) = 1d-8");
+	&ftn("tdd($cooler) = $tcw") unless $tcw == $t0; # activate cooler for startup
+	&ftn("return");
+	&ftn("end");
+	&ftn("subroutine flovar");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	print JOB "*\n";
+	print JOB "*     SYSTEM VALVE CHARACTERISTICS\n";
+	print JOB "*\n";
+	for ($i = 1; $i <= $sections; ++$i) {
+		$nc = $i + $control_offset;
+		&ftn("pareac($nc) = popen($nc)");
+		$nc += $sections;
+		my $id = $nc + 1400;
+		&ftn("pareac($nc) = vchar($id,6,popen($nc))");
+	}
+	&ftn("return");
+	&ftn("end");
+	&ftn("subroutine rpmvar");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	&ftn("return");
+	&ftn("end");
+	&ftn("subroutine config");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	&ftn("imax = 45");
+	&ftn("smstd = .true.");
+	&ftn("call flovar");
+	&ftn("if (time .eq. 0.) rpmd($motor) = rpm(1)");
+	&ftn("speed(1)=.false.");
+	&ftn("do while (.not. speed(1)) ! {");
+	&ftn("call dynams(1,0,$motor)");
+	&ftn("call rpmvar");
+	&ftn("call flovar");
+	for ($i = 1; $i < $sections; ++$i) {
+		$nc = 3 * $i + 2 + $comp_offset;
+		&ftn("extrac($nc)=.true.");
+	}
+	for ($i = 1; $i <= $sections; ++$i) {
+		$nv = $i + $valve_offset;
+		&ftn("contrl($nv) = .false.");
+		&ftn("do while (.not. contrl($nv)) ! {");
+		&ftn("nsys = " . (1 + $system_offset));
+		$nc = ($downstream[$i-1] ? 3 * $i - 2 : 0) + $comp_offset;
+		&ftn("call reclin(" . ($i + $valve_offset) . ",$nc,$final," . ($i + $control_offset) . ")");
+	}
+	$ns = 1 + $system_offset;
+	&ftn("istart($ns) = .false.");
+	&ftn("do while (.not. istart($ns)) ! {");
+	&ftn("call convg($ns)");
+	$nc = 1 + $comp_offset;
+	$nv = 1 + $sections + $control_offset;
+	&ftn("if (pi($nc) .lt. 0.0001) pi($nc) = 0.0001");
+	&ftn("call involv($nc, $nv)");
+	++$nc;
+	&ftn("call dvolum($nc)");
+	++$nc;
+	&ftn("call cencom($nc)");
+	$compr[1] = $nc;
+	$nstr = $final;
+	for ($i = 2; $i <= $sections; ++$i) {
+		$nc = 3 * $i - 2 + $comp_offset;
+		++$nstr;
+		$nv = $sections + $i + $control_offset;
+		$ns = $i + $system_offset;
+		&ftn("call sdlvol($nc,$nv,$nstr,$nv)");
+		&ftn("if (time.eq.0.) fges($ns) = fold($nc)");
+		&ftn("istart($ns) = .false.");
+		&ftn("do while (.not. istart($ns)) ! {");
+		&ftn("call convg($ns)");
+		++$nc;
+		&ftn("call cencom($nc)");
+		$compr[$i] = $nc;
+		++$nc;
+		&ftn("call dvolum($nc)");
+	}
+	&ftn("call dcoolr($cooler)");
+	&ftn("call divolm($final, 0)");
+	for ($i = $sections; $i > 0; --$i) {
+		$nv = $i + $valve_offset;
+		&ftn("end do ! } while (istart($nv))");
+	}
+	&ftn("if (pi($final) .lt. pst($final) - 0.01) pi($final) = pst($final)");
+	for ($i = $sections; $i > 0; --$i) {
+		$comp1 = $compr[$i];
+		$comp2 = 0;
+		$nc = $i + $control_offset;
+		&ftn("popen($nc) = fsgcont($nc, $comp1, $comp2, $comp2, popen($nc))");
+		&ftn("call flovar");
+		$nv = $i + $valve_offset;
+		&ftn("end do ! } while (contrl($nv))");
+	}
+	&ftn("call synmot($motor)");
+	&ftn("end do ! } while (speed(1))");
+	&ftn("call save");
+	&ftn("return");
+	&ftn("end");
+	&ftn("block data");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	print JOB "#include \"/home/edscan/src/ELEIIHDA\"\n";
+	&ftn("end");
+}
+
+sub zcalc {
+	my ($p, $t) = @_;
+	my ($pr, $tr, $c, $d, $q, $r, $a, $b, $s1, $s, $aa, $bb, $rad, $ang, $z1, $z2);
+
+	if ($pc && $ct) {
+		$pr = $p / $pc;
+		$tr = $t / $ct;
+		$c = .0867 * $pr / $tr;
+		$d = .4278 * $pr / ($tr * $tr * sqrt($tr));
+		$p = -1.;
+		$q = -$c * $c - $c + $d;
+		$r = -$d * $c;
+		$a = $q - $p * $p / 3.;
+		$b = (2. * $p * $p * $p - 9. * $p * $q) / 27. + $r;
+		$s1 = 0.25 * $b * $b + $a * $a * $a / 27.;
+		if ($s1 > 0.) {
+			$s = sqrt($s1);
+			$aa = -0.5 * $b + $s;
+			$aa = $aa / ($aa * $aa) ** (1. / 3.) if $aa != 0.;
+			$bb = -0.5 * $b - $s;
+			$bb = $bb / ($bb * $bb) ** (1. / 3.) if $bb != 0.;
+			$Z = $aa + $bb - $p / 3.;
+		} else {
+			$s = sqrt(-$s1);
+			$rad = sqrt(-$a / 3.);
+			$ang = atan2($s, -0.5 * $b) / 3.;
+			$z1 = $rad * cos($ang);
+			$Z = 2. * $z1 - $p / 3.;
+			$z1 = -$z1 - $p / 3.;
+			$z2 = $rad * sin($ang) * 1.732051;
+			$z2 = -$z2 if $z2 < 0.;
+			$Z = $z1 + $z2 if $Z < $z1 + $z2;
+		}
+	}
+}
+
+sub tsat {
+	my ($pr, $ct, $acf) = @_;
+	my ($x, $tr);
+
+	$x = 5.37 * (1. + $acf);
+	$tr = $x / ($x - log($pr));
+	return sprintf("%0.2f", $tr * $ct);
+}
+
+sub stdloops {
+	my ($first, $last) = @_;
+	my ($j, $k, $v);
+
+	if ($first == $last) {
+		# single loop 
+		my $index = $first + 1;
+		if ($valves == $sections) {
+			$k = 5 * $index;
+			if ($index < $sections && ! $downstream[$index]) {
+				my $index2 = $index + 1;
+				&ftn("   contrl($index2) = .false.");
+				&ftn("   do while (.not. contrl($index2)) ! {");
+				&ftn("      nsys = 1");
+				$j = $k + 5;
+				&ftn("      call reclin($index2,$k,$j,$index2)");
+			}
+			if ($first == 0 || $downstream[$first]) {
+				&ftn("         contrl($index)=.false.");
+				&ftn("         do while (.not. contrl($index)) ! {");
+				&ftn("            nsys = $index");
+				$j = $downstream[$first] ? $k - 4 : 0;
+				&ftn("            call reclin($index,$j,$k,$index)");
+			}
+		}
+		&ftn("            istart($index)=.false.");
+		&ftn("            do while (.not. istart($index)) ! {");
+		&ftn("               call convg($index)");
+		&ftn("               if (fges($index) .lt. .1) fges($index) = .1");
+		$j = 5 * $first + 1;
+		$v = $index + $sections;
+		&ftn($first == 0 ? "               call involv($j,$v)" : "               call intvol($j)");
+		++$j;
+		&ftn($scool[$first] ? "               call dcoolr($j)" : "               call dvolum($j)");
+		++$j;
+		&ftn("               call cencom($j)");
+		++$j;
+		&ftn($dcool[$first] ? "               call dcoolr($j)" : "               call dvolum($j)");
+		++$j;
+		$k = $index < $sections ? $v + 1 : 0;
+		&ftn("               call divolm($j,$k)");
+		&ftn("            end do ! } istart($index)");
+		if ($valves == $sections) {
+			$j -= 2;
+			$k = 0;
+			&ftn("            popen($index) = fsgcont($index,$j,$k,$k,popen($index))");
+			&ftn("            call flovar");
+			&ftn("         end do ! } contrl($index)");
+		}
+	} else {
+		# multiple loop
+		my $mid = int(($first + $last) / 2);
+		$j = $mid + 1;
+		$k = 5 * $j + 1;
+		&ftn("      eitr($j) = .false.");
+		&ftn("      do while (.not. eitr($j)) ! {");
+		&ftn("         call incal($j,$k,$j)");
+		&stdloops($first, $mid);
+		&stdloops($j, $last);
+		&ftn("      end do ! } eitr($j)");
+	}
+}
+
+sub stdmodel {
+	my ($sections) = @_;
+	my $last = 5 * $sections;
+	my $motor = $last + 1;
+
+	&ftn("subroutine timvar");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	&ftn("real*8 curve(9)");
+	my $tmp = $atime * 0.02;
+	&ftn("data curve/4., 0., $tmp, $atime, 999999., 0.01, 0.02, 1., 1./");
+	&ftn("rpmd($motor) = univc(1441, curve, time) * $rpmc");
+	&ftn("rpm(1) = rpmd($motor)");
+	for (my $i = 1; $i <= $sections; ++$i) {
+		&ftn("clim($i) = -1.");
+		my $j = $i + $sections;
+		my $thopen = $thopen[$i - 1];
+		&ftn("popen($j) = $thopen");
+		$j = 5 * $i - 1;
+		&ftn("tdd($j) = $tcw") unless $tcw == $t0; # activate cooler for startup
+	}
+	&ftn("pp($sections) = $pcvd");
+	&ftn("return");
+	&ftn("end");
+	&ftn("subroutine flovar");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	print JOB "*\n";
+	print JOB "*     SYSTEM VALVE CHARACTERISTICS\n";
+	print JOB "*\n";
+	&ftn("real*8 vdat4(21)");
+	&ftn("data vdat4/10.,0.,.11,.22,.33,.44,.56,.67,.78,.89,1.,.000,.023,.056,.137,.259,.487,.753,.930,.960,1./");
+	for (my $i = 1; $i <= $sections; ++$i) {
+		&ftn("pareac($i) = popen($i)");
+		my $j = $i + $sections;
+		&ftn("pareac($j) = univc(140$j, vdat4, popen($j)) ! use equal percentage characteristic for throttle valve");
+	}
+	&ftn("return");
+	&ftn("end");
+	&ftn("subroutine rpmvar");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	&ftn("return");
+	&ftn("end");
+	&ftn("subroutine config");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	&ftn("logical dummy, sserch, serch");
+	&ftn("imax = 45");
+	&ftn("smstd = .true.");
+	&ftn("call flovar");
+	&ftn("if (time .eq. 0.) rpmd($motor) = rpm(1)");
+	&ftn("speed(1)=.false.");
+	&ftn("do while (.not. speed(1)) ! {");
+	&ftn("   call dynams(1,0,$motor)");
+	&ftn("   call rpmvar");
+	if ($valves == 1 && $sections == 2) {
+		&ftn("   contrl(1) = .false.");
+		&ftn("   do while (.not. contrl(1)) ! {");
+		&ftn("      nsys = 1");
+		if ($downstream[0]) {
+			&ftn("      call reclin(1,1,$last,1) ! recycle flow returns to LP suction volume");
+		} else {
+			&ftn("      call reclin(1,0,$last,1) ! recycle flow returns to very large volume upstream of throttle valve");
+		}
+	}
+	&stdloops(0, $sections - 1);
+	if ($valves == 1 && $sections == 2) {
+			&ftn("      popen(1) = sgcont(1,2,3,8,popen(1))");
+			&ftn("      call flovar");
+			&ftn("   end do ! }");
+	}
+	&ftn("   call synmot($motor)");
+	&ftn("end do ! }");
+	&ftn("if (time .eq. 0.) then");
+	for (my $index = 1; $index <= $sections; ++$index) {
+		my ($first, $last, $driver);
+		$last = 5 * $index;
+		$first = $last - 4;
+		$driver = $index < $sections ? 0 : $motor;
+		&ftn("   call segment('Loop $index', $first, $last, $index, $index, $driver, $driver)");
+	}
+	&ftn("end if");
+	&ftn("call save");
+	&ftn("return");
+	&ftn("end");
+	&ftn("block data");
+	&ftn("implicit real*8 (a-h,o-z)");
+	print JOB "#include \"/home/edscan/src/ELEIIHCO\"\n";
+	print JOB "#include \"/home/edscan/src/ELEIIHDA\"\n";
+	&ftn("end");
+}
+
+sub scfac {
+	my ($ind, $zavg, $tavg) = @_;
+	my ($pexpd, $hdzr, $betad, $ex);
+
+	$pexpd = $efd[$ind] * $K / ($K - 1.);
+	$hdzr = $hdd[$ind] / ($zavg * $r);
+	$betad = $hdzr / $tavg;
+# pressure scale factor
+	if ($pdd[$ind]) {
+		$sfp[$ind] = $pexpd * (($pdd[$ind] / $p0d[$ind]) ** (1. / $pexpd) - 1.) / $betad;
+	} else {
+		$sfp[$ind] = 1.;
+	}
+# temperature scale factor
+	if ($tdd[$ind]) {
+		$ex = log($tdd[$ind] / $t0d[$ind]) / log($pdd[$ind] / $p0d[$ind]);
+		$sft[$ind] = $pexpd * $ex;
+	} else {
+		$sft[$ind] = 1.;
+	}
+}
+
+sub max {
+	my (@args) = @_;
+	my ($x, $ans);
+
+	$ans = shift @args;
+	while (@args) {
+		$x = shift @args;
+		if ($ans < $x) {
+			$ans = $x;
+		}
+	}
+	return $ans;
+}

@@ -1,0 +1,199 @@
+C MEMBER NAME  DCNVG
+      SUBROUTINE DCNVG(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     DRIVER FLOW CONVERGENCE
+C
+C  INPUT---
+C     IND    - DRIVER SYSTEM NUMBER FOR FLOW ITERATION
+#include "ELEIIHCO"
+      LOGICAL DUMMY,SSERCH,SERCH
+      INTEGER IPASS(30)
+      DATA    IPASS    /30*0/
+      NSYS        = IND
+      IF(IPASS(IND).GT.0) GO TO 200
+      ISTART(IND) = .FALSE.
+      PTURB       = .005*FGES(IND)
+      PTURB       = DMAX1(PTURB,1D0)
+      IF(TIME.EQ.0.)     PTURB=DMAX1(.005*PI(INTB(IND)),1D-1)
+      IF(JCON(IND).EQ.3.OR.JCON(IND).EQ.4) PTURB=DMAX1(.005*PI(INTB(IND)
+     . ),1D-1)
+      IF(JCON(IND).EQ.5.AND.TIME.GT.0.) PTURB=DMAX1(DABS(TAUF(NIT(IND))
+     . *T),1D-2)
+      IF(JCON(IND).EQ.6) PTURB=DMAX1(.005*PI(INTB(IND)),1D-1)
+      DUMMY       = SSERCH(IND,7,3,IMAX,PTURB)
+      IF(JCON(IND).EQ.5.AND.TIME.GT.0.) DUMMY=SSERCH(IND,15,3,IMAX,
+     . PTURB)
+      IPASS(IND)  = 1
+      RETURN
+  200 JCONX       = JCON(IND)
+      GO TO (210,220,230,240,250,260), JCONX
+C     EXPANDER TARGET FLOW PARAMETER
+  210 J           = NIT(IND)
+      AREA        = FI(J)*DSQRT(R(J)*TI(J))*ZI(J)**.25/PI(J)
+      LEH         = ((AREA-A(J))/TOL/100.)
+      IF(TIME.EQ.0.)        LEH = -LEH
+      IF(TIME.EQ.0.) ISTART(IND)=SERCH(IND,LEH,PD(INTB(IND)),AREA-A(J))
+      IF(TIME.GT.0.) ISTART(IND)=SERCH(IND,LEH,FGES(IND),AREA-A(J))
+      GO TO 298
+C     STEAM TURBINE TARGET MASS FLOW
+  220 J           = NIT(IND)
+      LEH         = ((FD(J-1)-FI(J))/TOL/250.)
+      IF(TIME.EQ.0.)        LEH = -LEH
+      IF(TIME.EQ.0.) ISTART(IND)=SERCH(IND,LEH,PD(INTB(IND)),
+     . FD(J-1)-FI(J))
+      IF(TIME.GT.0.) ISTART(IND)=SERCH(IND,LEH,FGES(IND),
+     . FD(J-1)-FI(J))
+      GO TO 298
+C     TARGET MASS FLOW NO VOLUME
+  230 J           = NIT(IND)
+      LEH         = ((FD(J-1)-FI(J))/TOL/50.)
+      LEH         =-LEH
+      ISTART(IND) = SERCH(IND,LEH,PD(INTB(IND)),FD(J-1)-FI(J))
+      IF(PD(INTB(IND)).GE.PI(INTB(IND))) PD(INTB(IND))=
+     .    PI(INTB(IND))
+      GO TO 298
+C     EXPANDER TARGET NO VOLUME
+  240 J           = NIT(IND)
+      AREA        = FI(J)*DSQRT(R(J)*TI(J))*ZI(J)**.25/PI(J)
+      LEH         = ((AREA-A(J))/TOL/100.)
+      LEH         = -LEH
+      ISTART(IND) = SERCH(IND,LEH,PD(INTB(IND)),AREA-A(J))
+      IF(PD(INTB(IND)).GE.PI(INTB(IND))) PD(INTB(IND))=
+     .    PI(INTB(IND))
+      GO TO 298
+C     EXTERNAL PRESSURE INTEGRATION
+  250 J           = NIT(IND)
+      FOLD(J)     = FI(J+1)
+      FD(J)       = FI(J+1)+FSUM(J,2)
+      FERR        = (FI(J)-FD(J))/S
+      IF(TIME.EQ.0.)       FERR = 0.
+      VMCAL       = TRINT(J,FERR,DTC(J))
+      PEXC        = VMCAL*ZD(J)*R(J)*TD(J)/VOL(J)/SQF
+      IF(TIME.EQ.0.)        LEH = -((FI(J)-FD(J))/TOL/250.)
+      IF(TIME.GT.0.)        LEH =  ((PD(J)-PEXC)/TOL)
+      IF(TIME.EQ.0.) ISTART(IND)=SERCH(IND,LEH,PD(J),FI(J)-FD(J))
+      IF(TIME.GT.0.) ISTART(IND)=SERCH(IND,LEH,PD(J),PEXC)
+      IF(PD(J).GE.PI(J))   PD(J)=PI(J)
+      GO TO 298
+C     BRANCHOFF MAIN LINE NO VOLUME
+  260 J           = NIT(IND)
+      FERR        = FI(INTB(IND))-FI(NTB(IND)+1)-FI(J)
+      LEH         = (FERR/TOL/50.)
+      LEH         =-LEH
+      ISTART(IND) = SERCH(IND,LEH,PD(INTB(IND)),FERR)
+      IF(PD(INTB(IND)).GE.PI(INTB(IND))) PD(INTB(IND))=
+     .   PI(INTB(IND))
+  298 IF(FGES(IND).LE..1)         FGES(IND)=.1
+      IF(PD(INTB(IND)).LE..1) PD(INTB(IND))=.1
+      IF(ICONFG(INTB(IND)).NE.13.OR.FI(INTB(IND)).GT.0.)
+     .   GO TO 300
+      IF(PD(INTB(IND)).LE.PD(NTB(IND))) PD(INTB(IND))=PD(NTB(IND))
+  300 IF(ISTART(IND)) IPASS(IND)=0
+      RETURN
+      END
+
+     *   SMG(100), XNDOT, SVA(100), WKSG(100),
+     * SR(100), DH(100), FEX(100), PEX(100), VPFLO(100,10),
+     *                             PST(100), VCUTI(100,10),
+     * VCUTO(100, 10), POPEN(100), SETP(100),
+     * DELP(100), TAUF(100)
+     *,VPI(20), VPD(20), VTI(20), VTD(20), VQI(20), VQD(20)
+      COMMON/DYN/ XT(2,2700),TIMR(2,2700),PROP(100),REST(100),DERT(100),
+     *            RANGL(100), RANGH(100), UKP(100), CKP(100), CKPP(100),
+     *            PIDO(100),CLIM(100),SENS(100),XP(2,100),TINT(2,100),
+     *            SDIDV(100),SDEDV(100),PDIDV(100),PDEDV(100),
+     *            DIFFD(100),QDES(100),PAREAC(100),DIFF(100),
+     *            RATIO(100),PIDI(100),ERR(100),CKPRNT(100),CPPRNT(100),
+     *    UPPRNT(100),BIAS(100),CTID(100),CPID(100),CTDD(100),CPDD(100),
+     *    STIM(2,100), TAUD(100), ERSP(100), SBIAS(100), PBIAS(100),
+     *    XI(3,100),SNDO(3,100),XV(2,100),CLIMLO(100)
+      COMMON /FSUM_C/ FSUM(100,2)
+      COMMON /SHAFTS/ ISHAFT(100), CCINER(100)
+      REAL*8 LEH
+# 10 "dcnvg.F" 2 
+      LOGICAL DUMMY,SSERCH,SERCH
+      INTEGER IPASS(30)
+      DATA    IPASS    /30*0/
+      NSYS        = IND
+      IF(IPASS(IND).GT.0) GO TO 200
+      ISTART(IND) = .FALSE.
+      PTURB       = .005*FGES(IND)
+      PTURB       = DMAX1(PTURB,1D0)
+      IF(TIME.EQ.0.)     PTURB=DMAX1(.005*PI(INTB(IND)),1D-1)
+      IF(JCON(IND).EQ.3.OR.JCON(IND).EQ.4) PTURB=DMAX1(.005*PI(INTB(IND)
+     * ),1D-1)
+      IF(JCON(IND).EQ.5.AND.TIME.GT.0.) PTURB=DMAX1(DABS(TAUF(NIT(IND))
+     * *T),1D-2)
+      IF(JCON(IND).EQ.6) PTURB=DMAX1(.005*PI(INTB(IND)),1D-1)
+      DUMMY       = SSERCH(IND,7,3,IMAX,PTURB)
+      IF(JCON(IND).EQ.5.AND.TIME.GT.0.) DUMMY=SSERCH(IND,15,3,IMAX,
+     * PTURB)
+      IPASS(IND)  = 1
+      RETURN
+  200 JCONX       = JCON(IND)
+      GO TO (210,220,230,240,250,260), JCONX
+C     EXPANDER TARGET FLOW PARAMETER
+  210 J           = NIT(IND)
+      AREA        = FI(J)*DSQRT(R(J)*TI(J))*ZI(J)**.25/PI(J)
+      LEH         = ((AREA-A(J))/TOL/100.)
+      IF(TIME.EQ.0.)        LEH = -LEH
+      IF(TIME.EQ.0.) ISTART(IND)=SERCH(IND,LEH,PD(INTB(IND)),AREA-A(J))
+      IF(TIME.GT.0.) ISTART(IND)=SERCH(IND,LEH,FGES(IND),AREA-A(J))
+      GO TO 298
+C     STEAM TURBINE TARGET MASS FLOW
+  220 J           = NIT(IND)
+      LEH         = ((FD(J-1)-FI(J))/TOL/250.)
+      IF(TIME.EQ.0.)        LEH = -LEH
+      IF(TIME.EQ.0.) ISTART(IND)=SERCH(IND,LEH,PD(INTB(IND)),
+     * FD(J-1)-FI(J))
+      IF(TIME.GT.0.) ISTART(IND)=SERCH(IND,LEH,FGES(IND),
+     * FD(J-1)-FI(J))
+      GO TO 298
+C     TARGET MASS FLOW NO VOLUME
+  230 J           = NIT(IND)
+      LEH         = ((FD(J-1)-FI(J))/TOL/50.)
+      LEH         =-LEH
+      ISTART(IND) = SERCH(IND,LEH,PD(INTB(IND)),FD(J-1)-FI(J))
+      IF(PD(INTB(IND)).GE.PI(INTB(IND))) PD(INTB(IND))=
+     *    PI(INTB(IND))
+      GO TO 298
+C     EXPANDER TARGET NO VOLUME
+  240 J           = NIT(IND)
+      AREA        = FI(J)*DSQRT(R(J)*TI(J))*ZI(J)**.25/PI(J)
+      LEH         = ((AREA-A(J))/TOL/100.)
+      LEH         = -LEH
+      ISTART(IND) = SERCH(IND,LEH,PD(INTB(IND)),AREA-A(J))
+      IF(PD(INTB(IND)).GE.PI(INTB(IND))) PD(INTB(IND))=
+     *    PI(INTB(IND))
+      GO TO 298
+C     EXTERNAL PRESSURE INTEGRATION
+  250 J           = NIT(IND)
+      FOLD(J)     = FI(J+1)
+      FD(J)       = FI(J+1)+FSUM(J,2)
+      FERR        = (FI(J)-FD(J))/S
+      IF(TIME.EQ.0.)       FERR = 0.
+      VMCAL       = TRINT(J,FERR,DTC(J))
+      PEXC        = VMCAL*ZD(J)*R(J)*TD(J)/VOL(J)/SQF
+      IF(TIME.EQ.0.)        LEH = -((FI(J)-FD(J))/TOL/250.)
+      IF(TIME.GT.0.)        LEH =  ((PD(J)-PEXC)/TOL)
+      IF(TIME.EQ.0.) ISTART(IND)=SERCH(IND,LEH,PD(J),FI(J)-FD(J))
+      IF(TIME.GT.0.) ISTART(IND)=SERCH(IND,LEH,PD(J),PEXC)
+      IF(PD(J).GE.PI(J))   PD(J)=PI(J)
+      GO TO 298
+C     BRANCHOFF MAIN LINE NO VOLUME
+  260 J           = NIT(IND)
+      FERR        = FI(INTB(IND))-FI(NTB(IND)+1)-FI(J)
+      LEH         = (FERR/TOL/50.)
+      LEH         =-LEH
+      ISTART(IND) = SERCH(IND,LEH,PD(INTB(IND)),FERR)
+      IF(PD(INTB(IND)).GE.PI(INTB(IND))) PD(INTB(IND))=
+     *   PI(INTB(IND))
+  298 IF(FGES(IND).LE..1)         FGES(IND)=.1
+      IF(PD(INTB(IND)).LE..1) PD(INTB(IND))=.1
+      IF(ICONFG(INTB(IND)).NE.13.OR.FI(INTB(IND)).GT.0.)
+     *   GO TO 300
+      IF(PD(INTB(IND)).LE.PD(NTB(IND))) PD(INTB(IND))=PD(NTB(IND))
+  300 IF(ISTART(IND)) IPASS(IND)=0
+      RETURN
+      END

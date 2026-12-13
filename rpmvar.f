@@ -1,0 +1,6 @@
+C MEMBER NAME  RPMVAR
+      SUBROUTINE RPMVAR
+      RETURN
+      END
+URN
+      END

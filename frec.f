@@ -1,0 +1,16 @@
+C MEMBER NAME  FREC
+      FUNCTION FREC(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     RECYCLE FLOW ADDITION FOR FLOWS EXISTING FROM PREVIOUS COMPONENT
+C
+#include "ELEIIHCO"
+      SUMQ       = 0.
+      DO 10    I = 1,20
+      FISIG      = 1.
+      IF(NX(I,IND).GT.0) FISIG = 0.
+      SUMQ       = SUMQ + FIT(I,IND)*FISIG
+   10 CONTINUE
+      FREC       = SUMQ
+      RETURN
+      END

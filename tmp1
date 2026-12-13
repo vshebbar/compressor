@@ -1,0 +1,10 @@
+mv extcon.F extcon.90-08-24;cp extcon.90-08-24 extcon.F
+mv fvcont.F fvcont.90-08-24;cp fvcont.90-08-24 fvcont.F
+mv hgbyp.F hgbyp.90-08-24;cp hgbyp.90-08-24 hgbyp.F
+mv mvcont.F mvcont.90-08-24;cp mvcont.90-08-24 mvcont.F
+mv pvcont.F pvcont.90-08-24;cp pvcont.90-08-24 pvcont.F
+mv sgcont.F sgcont.90-08-24;cp sgcont.90-08-24 sgcont.F
+mv sgctdo.F sgctdo.91-01-11;cp sgctdo.91-01-11 sgctdo.F
+mv spgov.F spgov.90-08-24;cp spgov.90-08-24 spgov.F
+mv ssgcdo.F ssgcdo.90-08-24;cp ssgcdo.90-08-24 ssgcdo.F
+mv ssgcon.F ssgcon.90-08-24;cp ssgcon.90-08-24 ssgcon.F

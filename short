@@ -1,0 +1,12 @@
+datap.F:CPR   INTEGER METUSR*2(75), CPUS*4 /* PR1ME */
+datapl.F:      INTEGER*2 NTC   ,NPC    ,NUC
+datapl.F:      INTEGER*2 TC(2)           ,NET(2),NPT(2)
+datapl.F:      INTEGER*2 PX(40)
+datapl.F:      INTEGER*2 UPT(40,2)
+datapl.F:      INTEGER*2 IPT(40,2)
+eleiih24.F:      INTEGER*2 NTC,NPC,NUC,TC(5),PC(50),UPT(50,5),NPT(5),IPT(50,5),
+eleiih24.F:      INTEGER*2 IPNT(50,10,5),PLOTRQ(3,14,12)
+eleiih24.F:      INTEGER*2 TCTIME, PCTIME
+eleiih24.F:      INTEGER*2 BUFF(41)
+eleiih24.F:      INTEGER*2 UAX(4),APP(2,8)
+printa.F:      WRITE(IOUT,3000) IPARM(NVAR*2-1),IPARM(NVAR*2),NVAR

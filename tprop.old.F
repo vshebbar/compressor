@@ -1,0 +1,17 @@
+C MEMBER NAME  TPROP
+      SUBROUTINE TPROP(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C       STEAM PROPERTIES CALCULATIONS
+C
+#include "ELEIIHCO"
+      HIN      = STMHO(PI(IND),TI(IND)-459.69)
+      IF (EXTRAC(IND))    PD(IND) = PEX(IND)
+      PR(IND)  = PI(IND)/PD(IND)
+      IF (PR(IND).EQ.1.) GHP(IND) = 0.
+      HF       = HIN - GHP(IND)*2545./FI(IND)/S
+      TD(IND)  = STMPH(PD(IND),HF) + 459.69
+      VD(IND)  = STMVO(PD(IND),TD(IND)-459.69)
+      ZD(IND)  = VD(IND)*PD(IND)*SQF/(R(IND)*TD(IND))
+      RETURN
+      END

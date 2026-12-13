@@ -1,0 +1,26 @@
+C MEMBER NAME  TURMAP
+      SUBROUTINE TURMAP(MAPNO,DAT)
+      IMPLICIT REAL*8 (A-H,O-Z)
+#include "ELEIIHCO"
+      REAL*8 DAT(1020),FIDES,RPMDES,GHPDES,UNUSED,RPMFAC
+      INTEGER MAPNO,NY,I,IY,NXP,IX
+#if defined(sun) || defined(linux)
+      IF(MAPNO.GT.0) READ(10,REC=MAPNO)
+#else
+      IF(MAPNO.GT.0) READ(10'MAPNO)
+#endif
+     .   FIDES,RPMDES,GHPDES,UNUSED,DAT
+      IF(MAPNO.LE.0) READ(5,*) FIDES,RPMDES,GHPDES,UNUSED,DAT
+      NY = DAT(1)
+      I = 3
+      DO 20 IY = 1,NY
+        DAT(I-1) = DAT(I-1)/RPMDES
+        RPMFAC = 1.-(1.-DAT(I-1))**2
+        NXP = DAT(I)
+        DO 10 IX = 1,NXP
+          DAT(I+IX) = DAT(I+IX)/FIDES
+          DAT(I+IX+NXP) = DAT(I+IX+NXP)/(GHPDES*RPMFAC)
+   10   CONTINUE
+   20 I = I+2+2*NXP
+      RETURN
+      END

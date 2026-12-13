@@ -1,0 +1,21 @@
+# 1 "tcsolt.F"
+C MEMBER NAME  TCSOLT
+      REAL*8 FUNCTION TCSOLT(CCSOCD)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C     EXPANDER OPERATING LINE FUNCTION:
+C       CCSOCD = COMP. CORR. SPEED/DESIGN
+C       TCSOLT = TURB. CORR. SPEED/DESIGN
+      REAL*8 CCSOCD
+      INTEGER I
+      REAL*8 COC(10)
+      REAL*8 TOT(10)
+      DATA COC    /0.,.137,.274,.411,.548,.685,.822,.959,1.096,1.233/
+      DATA TOT    /0.,.143,.293,.444,.593,.741,.876,.978,1.052,1.130/
+      DO 10 I = 2, 9
+        IF(CCSOCD.LE.COC(I)) GO TO 20
+   10 CONTINUE
+        I = 10
+   20 TCSOLT = TOT(I-1)+(TOT(I)-TOT(I-1))*(CCSOCD-COC(I-1))/
+     *                                    (COC(I)-COC(I-1))
+      RETURN
+      END

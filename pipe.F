@@ -1,0 +1,19 @@
+C MEMBER NAME  PIPE
+      SUBROUTINE PIPE(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     LAMINAR PIPE FLOW
+C
+#include "ELEIIHCO"
+      IF(.NOT.DESGN(IND)) GO TO 100
+      DPDC(IND)  = QID(IND)*VICOS(TID(IND))/(PID(IND)-PDD(IND))
+      DESGN(IND) = .FALSE.
+  100 CONTINUE
+      TI(IND)    = TD(IND-1)
+      PI(IND)    = PD(IND-1)
+      QI(IND)    = QD(IND-1)
+      PD(IND)    = PI(IND)-VICOS(TI(IND))*QI(IND)/DPDC(IND)
+      QD(IND)    = QI(IND)
+      TD(IND)    = TI(IND)
+      RETURN
+      END

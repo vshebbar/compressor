@@ -1,0 +1,13 @@
+C MEMBER NAME  PNODE
+      SUBROUTINE PNODE(IND)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     VOLUME CONNECTING COMPONENTS
+C
+#include "ELEIIHCO"
+      IF(TIME.EQ.0.) PI(IND)=PD(IND-1)
+      PD(IND)    = PI(IND)
+      TI(IND)    = TD(IND-1)
+      TD(IND)    = TI(IND)
+      RETURN
+      END

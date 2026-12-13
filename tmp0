@@ -1,0 +1,10 @@
+chmod u+w extcon.F
+chmod u+w fvcont.F
+chmod u+w hgbyp.F
+chmod u+w mvcont.F
+chmod u+w pvcont.F
+chmod u+w sgcont.F
+chmod u+w sgctdo.F
+chmod u+w spgov.F
+chmod u+w ssgcdo.F
+chmod u+w ssgcon.F

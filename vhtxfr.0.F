@@ -1,0 +1,42 @@
+C MEMBER NAME  VHTXFR
+      SUBROUTINE VHTXFR(IND,VX,FX)
+      IMPLICIT REAL*8 (A-H,O-Z)
+C
+C     VOLUME HEAT TRANSFER
+C
+C      09/13/84 (CJC) CONVERT TO NON-ITERATIVE CALCULATION PROCEDURE
+C      04/21/86 (CJC) ALWAYS CALCULATE AND PREVENT DIVISION BY ZERO
+C
+#include "/home/edscan/src/ELEIIHCO"
+      DIMENSION TOUT(100)
+      DATA TOUT/100*0./
+      CPG(IND)   = R(IND)*XK(IND)/(BT*(XK(IND)-1.))
+      CPI        = CPG(IND)
+      IF(WG(IND).NE.WGI(IND)) CPI = WG(IND)/WGI(IND)*CPG(IND)
+      TD(IND)    = TI(IND)
+      IF(U(IND).EQ.0.) RETURN
+      FCPT       = FX*CPI*TI(IND)
+      SFCPT      = FMUL2(IND)
+      IF(TIME.EQ.0.) GO TO 100
+      IF(VOL(IND).EQ.0.) GO TO 100
+C     OMASS      = VOL(IND)/VX
+      OMASS      = TRIN(IND, (FX+FSUM(IND,1))/S, 0D0)
+      DHDT       = (FCPT + SFCPT) / S
+      DHT        = TRIN(IND+100,DHDT,0D0)
+      TOUT(IND)  = DHT / (CPG(IND) * OMASS)
+      OMASS      = TRIN(IND, (FX+FSUM(IND,1)-FD(IND))/S, 0D0)
+      DHDT       = (FCPT + SFCPT - FD(IND) * CPG(IND) * TOUT(IND)) / S
+      DHT        = TRIN(IND+100,DHDT,0D0)
+      TD(IND)    = DHT/(CPG(IND)*OMASS)
+      RETURN
+  100 TD(IND) = TI(IND)
+      FT         = FX + FSUM(IND,1)
+      IF (FT.NE.0. .AND. FCPT+SFCPT.NE.0.)
+     +   TD(IND) = (FCPT + SFCPT) / (CPG(IND) * FT)
+      TOUT(IND)  = TD(IND)
+      IF(VOL(IND).EQ.0.) RETURN
+      OMASS      = VOL(IND)*TI(IND)/(VX*TOUT(IND))
+      DUMMY      = TRIN(IND, 0D0, OMASS)
+      DHT        = TRIN(IND+100,0D0,OMASS*CPG(IND)*TOUT(IND))
+      RETURN
+      END

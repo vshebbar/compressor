@@ -1,0 +1,25 @@
+--- pfamc2.tmp	Thu Sep 28 12:37:24 2006
++++ pfamc2.new	Thu Sep 28 12:39:55 2006
+@@ -13,6 +13,13 @@
+       REAL X,Z,W,XS(4),ZS(4),WS(4),XP(64),ZP(64),WP(64)
+       INTEGER NY,IY,NX,IX,ID
+       integer pcal
++      character*8 date1, time1
++      character*10 isodate
++
++      call date(date1)
++      call time(time1)
++      isodate = '20' // date1(7:8) // '-' // date(1:2) // '-' //
++     &   date(4:5)
+ C
+       NY = DAT(1)
+       ID = 3
+@@ -68,6 +75,8 @@
+       if (nogrid .eq. 0.) CALL GRID(0.,0.,.5,.5,15,20)
+       call newpen(3)
+       CALL SYMBOL(0.,10.35,.105,T,0.,NT)
++      call symbol(0.,-.5,.105,isodate,0.10)
++      call symbol(1.,-.5,.105,time,0,8)
+       CALL SYMBOL(0.,10.195,.105,YT,0.,NYT)
+       CALL SYMBOL(0.,10.045,.105,'SYMBOL',0.,6)
+       ID = 3
